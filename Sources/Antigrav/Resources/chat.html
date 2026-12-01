@@ -595,10 +595,12 @@
 
         // Assistant full-width reading stream
         const { markdown: cleanMd, tokcostLines } = extractTokcostLines(m.markdown || "");
+        const isLiveTurn = Boolean(state.isGenerating && idx === msgs.length - 1);
 
         const hdr = document.createElement("div");
         hdr.className = "msg-header";
-        hdr.innerHTML = `<span>Antigravity</span>`;
+        const modelLabel = (m.modelName && m.modelName.trim()) ? m.modelName.trim() : "Antigravity";
+        hdr.innerHTML = `<span>${escapeHtml(modelLabel)}</span>`;
         if (cleanMd) {
           const btn = document.createElement("button");
           btn.className = "copy-pill";
@@ -620,18 +622,35 @@
         }
 
         if (m.tools && m.tools.length) {
-          const row = document.createElement("div");
-          row.className = "tools-row";
-          for (const t of m.tools) {
-            const pill = document.createElement("span");
-            pill.className = "tool-pill";
-            const dotCls = t.status === "completed" || t.status === "done"
-              ? ""
-              : (t.status === "failed" || t.status === "error" ? "failed" : "running");
-            pill.innerHTML = `<span class="tool-dot ${dotCls}"></span>${escapeHtml(t.title)}`;
-            row.appendChild(pill);
+          const buildToolsRow = () => {
+            const row = document.createElement("div");
+            row.className = "tools-row";
+            for (const t of m.tools) {
+              const pill = document.createElement("span");
+              pill.className = "tool-pill";
+              const dotCls = t.status === "completed" || t.status === "done"
+                ? ""
+                : (t.status === "failed" || t.status === "error" ? "failed" : "running");
+              pill.innerHTML = `<span class="tool-dot ${dotCls}"></span>${escapeHtml(t.title)}`;
+              row.appendChild(pill);
+            }
+            return row;
+          };
+
+          if (isLiveTurn) {
+            // While thinking/executing: show live tool pills directly
+            el.appendChild(buildToolsRow());
+          } else {
+            // Once finished: auto-collapse into a compact 1-line disclosure
+            const det = document.createElement("details");
+            det.className = "disclosure";
+            det.innerHTML = `<summary>已执行 ${m.tools.length} 项工具调用（点击展开）</summary>`;
+            const inner = buildToolsRow();
+            inner.style.marginTop = "8px";
+            inner.style.marginBottom = "2px";
+            det.appendChild(inner);
+            el.appendChild(det);
           }
-          el.appendChild(row);
         }
 
         const body = document.createElement("div");

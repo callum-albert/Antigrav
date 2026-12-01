@@ -527,7 +527,7 @@ final class AppViewModel: ObservableObject {
                 images: imgs.map(\.dataUrl)
             )
         )
-        messages.append(ChatMessage(role: "assistant"))
+        messages.append(ChatMessage(role: "assistant", modelName: activeModelDisplayName))
         turnStartTime = Date()
         isGenerating = true
         renderTick += 1
@@ -862,9 +862,24 @@ final class AppViewModel: ObservableObject {
         }
     }
 
+    var activeModelDisplayName: String {
+        guard let opt = modelOption else { return "Antigravity" }
+        let base = opt.currentLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !base.isEmpty else { return "Antigravity" }
+        if let eff = effortOption {
+            let effLabel = eff.currentLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !effLabel.isEmpty && !base.lowercased().contains(effLabel.lowercased()) {
+                return "\(base) (\(effLabel))"
+            }
+        }
+        return base
+    }
+
     private func ensureAssistantMessage() {
         if messages.last?.role != "assistant" {
-            messages.append(ChatMessage(role: "assistant"))
+            messages.append(ChatMessage(role: "assistant", modelName: activeModelDisplayName))
+        } else if let idx = messages.indices.last, messages[idx].modelName == nil {
+            messages[idx].modelName = activeModelDisplayName
         }
     }
 }

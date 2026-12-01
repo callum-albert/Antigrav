@@ -119,6 +119,7 @@ struct ChatMessage: Identifiable, Codable {
     var thinking: String
     var images: [String] // data URLs or local paths
     var tools: [ToolActivity]
+    var modelName: String?
     var elapsedSeconds: Double?
     var createdAt: Double
 
@@ -129,6 +130,7 @@ struct ChatMessage: Identifiable, Codable {
         thinking: String = "",
         images: [String] = [],
         tools: [ToolActivity] = [],
+        modelName: String? = nil,
         elapsedSeconds: Double? = nil,
         createdAt: Double = Date().timeIntervalSince1970
     ) {
@@ -138,6 +140,7 @@ struct ChatMessage: Identifiable, Codable {
         self.thinking = thinking
         self.images = images
         self.tools = tools
+        self.modelName = modelName
         self.elapsedSeconds = elapsedSeconds
         self.createdAt = createdAt
     }
