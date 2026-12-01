@@ -33,13 +33,38 @@ final class AppViewModel: ObservableObject {
     @Published var configOptions: [ConfigOption] = []
     @Published var modes: [ModeInfo] = []
     @Published var currentMode: String = ""
+    @Published var accountTier: String = ""
     @Published var contextUsed: Int = 0
     @Published var contextSize: Int = 0
+    @Published var sessionInputTokens: Int = 0
+    @Published var sessionCachedTokens: Int = 0
+    @Published var sessionOutputTokens: Int = 0
+    @Published var sessionThoughtTokens: Int = 0
+    @Published var sessionTotalTokens: Int = 0
+    @Published var showUsagePopover: Bool = false
 
-    @Published var draftText: String = ""
+    @Published var availableCommands: [SlashCommandInfo] = []
+    @Published var selectedSlashIndex: Int = 0
+
+    @Published var draftText: String = "" {
+        didSet { selectedSlashIndex = 0 }
+    }
     @Published var attachedImages: [AttachedImage] = []
     @Published var pendingPermission: PendingPermission?
     @Published var columnVisibility: NavigationSplitViewVisibility = .all
+
+    private var savedModel: String {
+        get { UserDefaults.standard.string(forKey: "antigrav.preferredModel") ?? "" }
+        set { UserDefaults.standard.set(newValue, forKey: "antigrav.preferredModel") }
+    }
+    private var savedEffort: String {
+        get { UserDefaults.standard.string(forKey: "antigrav.preferredEffort") ?? "" }
+        set { UserDefaults.standard.set(newValue, forKey: "antigrav.preferredEffort") }
+    }
+    private var savedMode: String {
+        get { UserDefaults.standard.string(forKey: "antigrav.preferredMode") ?? "" }
+        set { UserDefaults.standard.set(newValue, forKey: "antigrav.preferredMode") }
+    }
 
     private let client = ACPClient()
     private var isLoadingHistory: Bool = false
@@ -69,16 +94,126 @@ final class AppViewModel: ObservableObject {
 
     private func installShortcutMonitor() {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self else { return event }
             let mods = event.modifierFlags.intersection([.control, .command, .option, .shift])
-            if mods == .control,
+
+            // Cmd + S: toggle sidebar
+            if mods == .command,
                event.charactersIgnoringModifiers?.lowercased() == "s" {
                 Task { @MainActor [weak self] in
                     self?.toggleSidebar()
                 }
                 return nil
             }
+
+            // When a permission prompt is visible: Enter approves, Esc cancels
+            if self.pendingPermission != nil {
+                let isReturn = event.keyCode == 36 || event.keyCode == 76
+                if isReturn && mods.isEmpty {
+                    Task { @MainActor [weak self] in
+                        self?.approveDefaultPermission()
+                    }
+                    return nil
+                }
+                if event.keyCode == 53 && mods.isEmpty {
+                    Task { @MainActor [weak self] in
+                        self?.answerPermission(nil)
+                    }
+                    return nil
+                }
+            }
+
+            // Slash command menu keyboard navigation (Up / Down / Tab / Esc)
+            if self.isSlashMenuVisible {
+                if event.keyCode == 126 { // Up arrow
+                    Task { @MainActor [weak self] in self?.moveSlashSelection(-1) }
+                    return nil
+                }
+                if event.keyCode == 125 { // Down arrow
+                    Task { @MainActor [weak self] in self?.moveSlashSelection(1) }
+                    return nil
+                }
+                if event.keyCode == 48 { // Tab
+                    Task { @MainActor [weak self] in self?.acceptSelectedSlashCommand() }
+                    return nil
+                }
+                if event.keyCode == 53 { // Esc
+                    Task { @MainActor [weak self] in self?.draftText = "" }
+                    return nil
+                }
+            }
+
             return event
         }
+    }
+
+    var allSlashCommands: [SlashCommandInfo] {
+        let localCmds = [
+            SlashCommandInfo(name: "new", description: "开启一个全新对话", isLocal: true),
+            SlashCommandInfo(name: "clear", description: "清空当前对话并新建会话", isLocal: true),
+            SlashCommandInfo(name: "usage", description: "查看当前账号方案与上下文/Token 用量", isLocal: true),
+        ]
+        var merged = availableCommands
+        for lc in localCmds where !merged.contains(where: { $0.name == lc.name }) {
+            merged.append(lc)
+        }
+        return merged
+    }
+
+    var isSlashMenuVisible: Bool {
+        !filteredSlashCommands.isEmpty
+    }
+
+    var filteredSlashCommands: [SlashCommandInfo] {
+        guard draftText.hasPrefix("/"),
+              !draftText.contains("\n"),
+              !draftText.contains(" ")
+        else { return [] }
+        let query = String(draftText.dropFirst()).lowercased()
+        let all = allSlashCommands
+        if query.isEmpty { return all }
+        return all.filter {
+            $0.name.lowercased().contains(query)
+                || $0.description.lowercased().contains(query)
+        }
+    }
+
+    func moveSlashSelection(_ delta: Int) {
+        let count = filteredSlashCommands.count
+        guard count > 0 else { return }
+        selectedSlashIndex = (selectedSlashIndex + delta + count) % count
+    }
+
+    func applySlashCommand(_ cmd: SlashCommandInfo) {
+        if cmd.isLocal {
+            draftText = ""
+            switch cmd.name {
+            case "new", "clear":
+                createNewSession()
+            case "usage":
+                showUsagePopover = true
+            default:
+                break
+            }
+            return
+        }
+        draftText = "/\(cmd.name) "
+    }
+
+    func acceptSelectedSlashCommand() {
+        let list = filteredSlashCommands
+        guard !list.isEmpty else { return }
+        let idx = min(max(0, selectedSlashIndex), list.count - 1)
+        applySlashCommand(list[idx])
+    }
+
+    func approveDefaultPermission() {
+        guard let perm = pendingPermission else { return }
+        let preferred = perm.options.first(where: { $0.kind.lowercased().contains("allow_once") })
+            ?? perm.options.first(where: { $0.kind.lowercased().contains("allow") })
+            ?? perm.options.first(where: { !$0.kind.lowercased().contains("reject") })
+            ?? perm.options.first
+        answerPermission(preferred?.optionId)
     }
 
     var filteredSessions: [SessionSummary] {
@@ -167,6 +302,7 @@ final class AppViewModel: ObservableObject {
         activeSessionTitle = "新对话"
         contextUsed = 0
         contextSize = 0
+        resetSessionUsage()
         renderTick += 1
         client.newSession(cwd: workspacePath)
     }
@@ -181,12 +317,37 @@ final class AppViewModel: ObservableObject {
         activeSessionTitle = summary.displayTitle
         contextUsed = 0
         contextSize = 0
+        resetSessionUsage()
         renderTick += 1
         let targetCwd = summary.cwd.isEmpty ? workspacePath : summary.cwd
         client.loadSession(sessionId: summary.id, cwd: targetCwd)
     }
 
+    private func resetSessionUsage() {
+        sessionInputTokens = 0
+        sessionCachedTokens = 0
+        sessionOutputTokens = 0
+        sessionThoughtTokens = 0
+        sessionTotalTokens = 0
+    }
+
     func sendMessage() {
+        // If user hit Enter while slash autocomplete is open on an exact/filtered command without args:
+        if isSlashMenuVisible {
+            let list = filteredSlashCommands
+            let idx = min(max(0, selectedSlashIndex), list.count - 1)
+            let cmd = list[idx]
+            if cmd.isLocal {
+                applySlashCommand(cmd)
+                return
+            }
+            let typed = String(draftText.dropFirst()).trimmingCharacters(in: .whitespaces)
+            if typed != cmd.name {
+                applySlashCommand(cmd)
+                return
+            }
+        }
+
         let text = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
         let imgs = attachedImages
         guard !text.isEmpty || !imgs.isEmpty else { return }
@@ -221,21 +382,56 @@ final class AppViewModel: ObservableObject {
         client.cancelPrompt(sessionId: sid)
     }
 
-    func selectConfig(configId: String, value: String) {
+    func selectConfig(configId: String, value: String, persist: Bool = true) {
         guard let sid = activeSessionId else { return }
         if let idx = configOptions.firstIndex(where: { $0.id == configId }) {
             configOptions[idx].currentValue = value
+            let cat = configOptions[idx].category
+            if persist {
+                if configId == "model" || cat == "model" {
+                    savedModel = value
+                } else if configId == "reasoning_effort" || configId == "effort" || configId == "thinking_level" || cat == "thought_level" {
+                    savedEffort = value
+                } else if configId == "mode" || cat == "mode" {
+                    savedMode = value
+                }
+            }
         }
         client.setConfigOption(sessionId: sid, configId: configId, value: value)
     }
 
-    func selectMode(_ modeId: String) {
+    func selectMode(_ modeId: String, persist: Bool = true) {
         guard let sid = activeSessionId else { return }
         currentMode = modeId
+        if persist {
+            savedMode = modeId
+        }
         if let opt = modeConfigOption {
-            selectConfig(configId: opt.id, value: modeId)
+            selectConfig(configId: opt.id, value: modeId, persist: persist)
         } else {
             client.setMode(sessionId: sid, modeId: modeId)
+        }
+    }
+
+    private func applySavedPreferencesIfNeeded() {
+        if !savedModel.isEmpty,
+           let opt = modelOption,
+           opt.currentValue != savedModel,
+           opt.options.contains(where: { $0.value == savedModel }) {
+            selectConfig(configId: opt.id, value: savedModel, persist: false)
+        }
+        if !savedEffort.isEmpty,
+           let opt = effortOption,
+           opt.currentValue != savedEffort,
+           opt.options.contains(where: { $0.value == savedEffort }) {
+            selectConfig(configId: opt.id, value: savedEffort, persist: false)
+        }
+        if !savedMode.isEmpty, currentMode != savedMode {
+            if let opt = modeConfigOption, opt.options.contains(where: { $0.value == savedMode }) {
+                selectMode(savedMode, persist: false)
+            } else if modes.contains(where: { $0.id == savedMode }) {
+                selectMode(savedMode, persist: false)
+            }
         }
     }
 
@@ -360,12 +556,17 @@ final class AppViewModel: ObservableObject {
             refreshSessions()
             client.newSession(cwd: workspacePath)
 
-        case .sessionReady(let sid, let opts, let availableModes, let mode, let isLoad):
+        case .sessionReady(let sid, let opts, let availableModes, let mode, let tier, let isLoad):
             activeSessionId = sid
             if !opts.isEmpty { configOptions = opts }
             if !availableModes.isEmpty { modes = availableModes }
             if let mode { currentMode = mode }
+            if let tier, !tier.isEmpty { accountTier = tier }
             isLoadingHistory = false
+            // Restore saved model / effort / mode for new sessions
+            if !isLoad {
+                applySavedPreferencesIfNeeded()
+            }
             renderTick += 1
             if !isLoad {
                 refreshSessions()
@@ -375,6 +576,9 @@ final class AppViewModel: ObservableObject {
             sessions = list.sorted {
                 ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast)
             }
+
+        case .availableCommandsUpdated(let cmds):
+            availableCommands = cmds
 
         case .userMessageChunk(let sid, let text, let images):
             guard sid.isEmpty || sid == activeSessionId else { return }
@@ -443,8 +647,15 @@ final class AppViewModel: ObservableObject {
             contextUsed = used
             contextSize = size
 
-        case .promptFinished:
+        case .promptFinished(_, let usage):
             isGenerating = false
+            if let usage {
+                sessionInputTokens += usage.inputTokens
+                sessionCachedTokens += usage.cachedReadTokens
+                sessionOutputTokens += usage.outputTokens
+                sessionThoughtTokens += usage.thoughtTokens
+                sessionTotalTokens += usage.totalTokens
+            }
             let elapsed = turnStartTime.map { Date().timeIntervalSince($0) }
             turnStartTime = nil
             // Remove empty assistant placeholder if cancelled before output

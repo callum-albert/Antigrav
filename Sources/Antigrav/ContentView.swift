@@ -279,62 +279,125 @@ struct ContentView: View {
         .padding(.vertical, 2)
     }
 
-    // MARK: - Detail Canvas + Non-Overlapping Liquid Glass Composer
+    // MARK: - Detail Canvas + Floating Liquid Glass Composer with Soft Edge Fade
 
     private var detailView: some View {
-        VStack(spacing: 0) {
-            ZStack(alignment: .top) {
-                ChatWebView(
-                    messages: vm.messages,
-                    renderTick: vm.renderTick,
-                    isGenerating: vm.isGenerating,
-                    theme: vm.readingTheme,
-                    fontSize: vm.fontSize
-                )
-
-                // Floating top banners (update + error)
-                VStack(spacing: 8) {
-                    updateBanner
-                    if let err = vm.errorBanner {
-                        HStack(spacing: 8) {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .foregroundStyle(.orange)
-                            Text(err)
-                                .font(.system(size: 12.5))
-                                .lineLimit(2)
-                            Spacer()
-                            Button {
-                                vm.errorBanner = nil
-                            } label: {
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 11, weight: .semibold))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 9)
-                        .liquidGlassSurface(cornerRadius: 14)
-                        .padding(.horizontal, 24)
-                    }
-                }
-                .padding(.top, 10)
-            }
+        ZStack(alignment: .bottom) {
+            ChatWebView(
+                messages: vm.messages,
+                renderTick: vm.renderTick,
+                isGenerating: vm.isGenerating,
+                theme: vm.readingTheme,
+                fontSize: vm.fontSize
+            )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            // Bottom composer sits cleanly BELOW ChatWebView (never covers messages)
+            // Floating top banners (update + error)
             VStack(spacing: 8) {
+                updateBanner
+                if let err = vm.errorBanner {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                        Text(err)
+                            .font(.system(size: 12.5))
+                            .lineLimit(2)
+                        Spacer()
+                        Button {
+                            vm.errorBanner = nil
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .liquidGlassSurface(cornerRadius: 14)
+                    .padding(.horizontal, 24)
+                }
+                Spacer()
+            }
+            .padding(.top, 10)
+
+            // Soft Apple-style bottom gradient fade so scrolling text dissolves smoothly behind the floating glass composer
+            LinearGradient(
+                stops: [
+                    .init(color: themeBaseColor.opacity(0.0), location: 0.0),
+                    .init(color: themeBaseColor.opacity(0.68), location: 0.45),
+                    .init(color: themeBaseColor.opacity(0.95), location: 1.0),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .frame(height: 128)
+            .allowsHitTesting(false)
+
+            // Floating bottom stack: Slash menu + Permission card + Liquid Glass Composer
+            VStack(spacing: 8) {
+                if vm.isSlashMenuVisible {
+                    slashCommandMenu
+                }
                 if let perm = vm.pendingPermission {
                     permissionCard(perm)
                 }
                 composerCard
             }
-            .frame(maxWidth: 820)
+            .frame(maxWidth: 840)
             .padding(.horizontal, 20)
-            .padding(.top, 4)
-            .padding(.bottom, 10)
+            .padding(.bottom, 12)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(backgroundLayer.ignoresSafeArea(.all))
+    }
+
+    private var themeBaseColor: Color {
+        switch vm.readingTheme {
+        case .system:
+            return Color(nsColor: .windowBackgroundColor)
+        case .light:
+            return Color(red: 0.985, green: 0.986, blue: 0.990)
+        case .dark:
+            return Color(red: 0.094, green: 0.098, blue: 0.114)
+        case .warm:
+            return Color(red: 0.965, green: 0.941, blue: 0.863)
+        }
+    }
+
+    private var slashCommandMenu: some View {
+        let cmds = vm.filteredSlashCommands
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(Array(cmds.enumerated()), id: \.element.id) { idx, cmd in
+                    let isSelected = idx == vm.selectedSlashIndex
+                    Button {
+                        vm.applySlashCommand(cmd)
+                    } label: {
+                        HStack(spacing: 10) {
+                            Text("/\(cmd.name)")
+                                .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(isSelected ? Color.white : Color.accentColor)
+                            Text(cmd.description)
+                                .font(.system(size: 12))
+                                .foregroundStyle(isSelected ? Color.white.opacity(0.9) : Color.secondary)
+                                .lineLimit(1)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(
+                            isSelected ? Color.accentColor : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(6)
+        }
+        .frame(maxHeight: 220)
+        .liquidGlassSurface(cornerRadius: 14)
+        .shadow(color: .black.opacity(0.12), radius: 14, y: 4)
     }
 
     @ViewBuilder
@@ -521,8 +584,12 @@ struct ContentView: View {
                     .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
             }
             HStack(spacing: 8) {
+                let defaultAllowId = perm.options.first(where: { $0.kind.lowercased().contains("allow_once") })?.optionId
+                    ?? perm.options.first(where: { $0.kind.lowercased().contains("allow") })?.optionId
+                    ?? perm.options.first(where: { !$0.kind.lowercased().contains("reject") })?.optionId
                 ForEach(perm.options) { opt in
-                    Button(opt.name) {
+                    let isPrimary = opt.optionId == defaultAllowId
+                    Button(isPrimary ? "\(opt.name) (⏎)" : opt.name) {
                         vm.answerPermission(opt.optionId)
                     }
                     .buttonStyle(.borderedProminent)
@@ -530,7 +597,7 @@ struct ContentView: View {
                     .controlSize(.small)
                 }
                 Spacer()
-                Button("取消") {
+                Button("取消 (Esc)") {
                     vm.answerPermission(nil)
                 }
                 .buttonStyle(.bordered)
@@ -675,6 +742,18 @@ struct ContentView: View {
                     .fixedSize()
                 }
 
+                // Usage button right next to Mode/Permission pill
+                Button {
+                    vm.showUsagePopover.toggle()
+                } label: {
+                    controlPill(icon: "chart.bar.fill", text: "Usage")
+                }
+                .buttonStyle(.plain)
+                .popover(isPresented: $vm.showUsagePopover, arrowEdge: .top) {
+                    usagePopoverView
+                }
+                .help("查看账号方案、上下文窗口与本会话 Token 用量")
+
                 Spacer()
 
                 if let usage = vm.contextUsageLabel {
@@ -748,6 +827,95 @@ struct ContentView: View {
             }
             return handled
         }
+    }
+
+    private var usagePopoverView: some View {
+        let ratio: Double = vm.contextSize > 0
+            ? min(1.0, Double(vm.contextUsed) / Double(vm.contextSize))
+            : 0
+        let totalIn = vm.sessionInputTokens + vm.sessionCachedTokens
+        let cachePct = totalIn > 0
+            ? Int((Double(vm.sessionCachedTokens) / Double(totalIn) * 100).rounded())
+            : 0
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("额度与用量", systemImage: "chart.bar.doc.horizontal")
+                    .font(.system(size: 13.5, weight: .semibold))
+                Spacer()
+                if !vm.accountTier.isEmpty {
+                    Text(vm.accountTier)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2)
+                        .background(Color.accentColor.opacity(0.12), in: Capsule())
+                }
+            }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 5) {
+                HStack {
+                    Text("当前上下文窗口")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text(vm.contextUsageLabel ?? "0 / —")
+                        .font(.system(size: 12, weight: .medium, design: .monospaced))
+                }
+                ProgressView(value: ratio)
+                    .tint(ratio > 0.75 ? .red : .accentColor)
+                if vm.contextSize > 0 {
+                    Text(String(format: "已占用 %.1f%%", ratio * 100))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("本会话 Token 统计（ACP）")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                HStack {
+                    usageMetric(title: "总计", value: formatTokenCount(vm.sessionTotalTokens))
+                    Spacer()
+                    usageMetric(title: "输入", value: formatTokenCount(vm.sessionInputTokens))
+                    Spacer()
+                    usageMetric(title: "缓存", value: "\(formatTokenCount(vm.sessionCachedTokens)) (\(cachePct)%)")
+                    Spacer()
+                    usageMetric(title: "输出", value: formatTokenCount(vm.sessionOutputTokens))
+                }
+            }
+
+            Divider()
+
+            Text("注：官方 ACP 协议暂未开放 5 小时/每周账户总配额百分比，如需查看总配额可在终端运行 agy 输入 /usage。")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(14)
+        .frame(width: 320)
+    }
+
+    private func usageMetric(title: String, value: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.system(size: 10.5))
+                .foregroundStyle(.tertiary)
+            Text(value)
+                .font(.system(size: 12, weight: .semibold, design: .monospaced))
+        }
+    }
+
+    private func formatTokenCount(_ count: Int) -> String {
+        if count >= 1_000_000 {
+            return String(format: "%.2fM", Double(count) / 1_000_000.0)
+        } else if count >= 1_000 {
+            return String(format: "%.1fk", Double(count) / 1_000.0)
+        }
+        return "\(count)"
     }
 
     private func controlPill(icon: String, text: String) -> some View {

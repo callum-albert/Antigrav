@@ -42,6 +42,27 @@ struct ModeInfo: Identifiable, Hashable {
     let description: String
 }
 
+struct SlashCommandInfo: Identifiable, Hashable {
+    var id: String { name }
+    let name: String
+    let description: String
+    let isLocal: Bool
+
+    init(name: String, description: String, isLocal: Bool = false) {
+        self.name = name
+        self.description = description
+        self.isLocal = isLocal
+    }
+}
+
+struct TurnUsage {
+    let inputTokens: Int
+    let outputTokens: Int
+    let cachedReadTokens: Int
+    let thoughtTokens: Int
+    let totalTokens: Int
+}
+
 struct PermissionOption: Identifiable, Hashable {
     var id: String { optionId }
     let optionId: String

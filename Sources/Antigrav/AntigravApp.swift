@@ -54,7 +54,7 @@ struct AntigravApp: App {
                 Button("切换侧边栏") {
                     vm.toggleSidebar()
                 }
-                .keyboardShortcut("s", modifiers: .control)
+                .keyboardShortcut("s", modifiers: .command)
             }
         }
     }

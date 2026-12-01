@@ -7,9 +7,11 @@ enum ACPEvent {
         configOptions: [ConfigOption],
         modes: [ModeInfo],
         currentMode: String?,
+        tier: String?,
         isLoad: Bool
     )
     case sessionsListed([SessionSummary])
+    case availableCommandsUpdated([SlashCommandInfo])
     case userMessageChunk(sessionId: String, text: String, images: [String])
     case agentMessageChunk(sessionId: String, text: String)
     case agentThoughtChunk(sessionId: String, text: String)
@@ -19,7 +21,7 @@ enum ACPEvent {
     case currentModeUpdated(String)
     case sessionTitleUpdated(sessionId: String, title: String)
     case usageUpdated(used: Int, size: Int)
-    case promptFinished(stopReason: String)
+    case promptFinished(stopReason: String, usage: TurnUsage?)
     case permissionRequested(PendingPermission)
     case error(String)
     case disconnected(String)
@@ -351,7 +353,7 @@ final class ACPClient {
                 let msg = (err["message"] as? String) ?? "未知 RPC 错误"
                 emit(.error(msg))
                 if case .prompt = kind {
-                    emit(.promptFinished(stopReason: "error"))
+                    emit(.promptFinished(stopReason: "error", usage: nil))
                 }
                 return
             }
@@ -413,7 +415,17 @@ final class ACPClient {
 
         case .prompt:
             let reason = (result["stopReason"] as? String) ?? "end_turn"
-            emit(.promptFinished(stopReason: reason))
+            var usage: TurnUsage?
+            if let u = result["usage"] as? [String: Any] {
+                usage = TurnUsage(
+                    inputTokens: (u["inputTokens"] as? Int) ?? 0,
+                    outputTokens: (u["outputTokens"] as? Int) ?? 0,
+                    cachedReadTokens: (u["cachedReadTokens"] as? Int) ?? 0,
+                    thoughtTokens: (u["thoughtTokens"] as? Int) ?? 0,
+                    totalTokens: (u["totalTokens"] as? Int) ?? 0
+                )
+            }
+            emit(.promptFinished(stopReason: reason, usage: usage))
 
         case .setConfigOption:
             let opts = parseConfigOptions(result["configOptions"])
@@ -441,11 +453,17 @@ final class ACPClient {
         let currentMode = (modesDict["currentModeId"] as? String)
             ?? configOptions.first(where: { $0.id == "mode" || $0.category == "mode" })?.currentValue
 
+        let meta = result["_meta"] as? [String: Any]
+        let agyMeta = meta?["antigravity"] as? [String: Any]
+        let tierDict = agyMeta?["tier"] as? [String: Any]
+        let tierName = tierDict?["name"] as? String
+
         emit(.sessionReady(
             sessionId: sessionId,
             configOptions: configOptions,
             modes: modes,
             currentMode: currentMode,
+            tier: tierName,
             isLoad: isLoad
         ))
     }
@@ -496,6 +514,17 @@ final class ACPClient {
                 status: u["status"] as? String,
                 output: extractToolOutput(u)
             ))
+
+        case "available_commands_update":
+            let rawCmds = u["availableCommands"] as? [[String: Any]] ?? []
+            let cmds: [SlashCommandInfo] = rawCmds.compactMap { c in
+                guard let name = c["name"] as? String, !name.isEmpty else { return nil }
+                return SlashCommandInfo(
+                    name: name,
+                    description: (c["description"] as? String) ?? ""
+                )
+            }
+            emit(.availableCommandsUpdated(cmds))
 
         case "config_option_update":
             let opts = parseConfigOptions(u["configOptions"])
