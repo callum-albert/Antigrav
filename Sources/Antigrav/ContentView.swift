@@ -71,7 +71,7 @@ struct ContentView: View {
                         .strokeBorder(Color.primary.opacity(effectiveTheme == .dark ? 0.12 : 0.08), lineWidth: 1)
                 )
                 .shadow(color: .black.opacity(effectiveTheme == .dark ? 0.28 : 0.06), radius: 10, y: 2)
-                .padding(.top, 8)
+                .padding(.top, vm.sidebarVisible ? 8 : 34)
                 .padding(.trailing, 8)
                 .padding(.bottom, 8)
                 .padding(.leading, vm.sidebarVisible ? 0 : 8)
@@ -339,7 +339,12 @@ struct ContentView: View {
     private func sessionRow(_ item: SessionSummary) -> some View {
         let isActive = item.id == vm.activeSessionId
         return HStack(spacing: 7) {
-            if isActive {
+            if isActive && vm.isGenerating {
+                ProgressView()
+                    .controlSize(.mini)
+                    .scaleEffect(0.75)
+                    .frame(width: 12, height: 12)
+            } else if isActive {
                 Circle()
                     .fill(Color.accentColor)
                     .frame(width: 6, height: 6)
@@ -357,12 +362,12 @@ struct ContentView: View {
             }
             Spacer(minLength: 0)
             if isActive {
-                Text("当前")
+                Text(vm.isGenerating ? "运行中" : "当前")
                     .font(.system(size: 9.5, weight: .medium))
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(vm.isGenerating ? Color.orange : Color.accentColor)
                     .padding(.horizontal, 5)
                     .padding(.vertical, 1)
-                    .background(Color.accentColor.opacity(0.14), in: Capsule())
+                    .background((vm.isGenerating ? Color.orange : Color.accentColor).opacity(0.14), in: Capsule())
             }
         }
         .padding(.vertical, 3)
@@ -378,16 +383,15 @@ struct ContentView: View {
     private var detailView: some View {
         VStack(spacing: 0) {
             // Ultra-clean minimalist title header (top-right completely empty)
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 if !vm.sidebarVisible {
-                    Color.clear.frame(width: 64, height: 1) // clear traffic lights when sidebar is hidden
                     Button {
                         vm.toggleSidebar()
                     } label: {
                         Image(systemName: "sidebar.left")
                             .font(.system(size: 13.5))
                             .foregroundStyle(.secondary)
-                            .frame(width: 26, height: 24)
+                            .frame(width: 24, height: 22)
                     }
                     .buttonStyle(.plain)
                     .help("显示侧边栏 (⌘S)")
@@ -396,6 +400,20 @@ struct ContentView: View {
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(.primary.opacity(0.88))
                     .lineLimit(1)
+                if vm.isGenerating {
+                    HStack(spacing: 5) {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .scaleEffect(0.75)
+                            .frame(width: 12, height: 12)
+                        Text(String(format: "%.1fs", vm.liveElapsedSeconds))
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Color.primary.opacity(0.05), in: Capsule())
+                }
                 Spacer()
             }
             .padding(.horizontal, 18)

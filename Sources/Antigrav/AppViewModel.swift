@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import SwiftUI
+import UserNotifications
 
 @MainActor
 final class AppViewModel: ObservableObject {
@@ -28,6 +29,7 @@ final class AppViewModel: ObservableObject {
     @Published var messages: [ChatMessage] = []
     @Published var renderTick: Int = 0
     @Published var isGenerating: Bool = false
+    @Published var liveElapsedSeconds: Double = 0
 
     @Published var configOptions: [ConfigOption] = []
     @Published var modes: [ModeInfo] = []
@@ -97,6 +99,23 @@ final class AppViewModel: ObservableObject {
         if let timings = UserDefaults.standard.dictionary(forKey: "antigrav.turnTimings") as? [String: Double] {
             self.savedTurnTimings = timings
         }
+
+        // Migrate legacy v0.2.0 preference keys into savedConfigValues once
+        var migrated = savedConfigValues
+        var changed = false
+        if migrated["model"] == nil, let oldModel = UserDefaults.standard.string(forKey: "antigrav.preferredModel"), !oldModel.isEmpty {
+            migrated["model"] = oldModel
+            changed = true
+        }
+        if migrated["thought_level"] == nil, let oldEff = UserDefaults.standard.string(forKey: "antigrav.preferredEffort"), !oldEff.isEmpty {
+            migrated["thought_level"] = oldEff
+            changed = true
+        }
+        if changed {
+            savedConfigValues = migrated
+        }
+
+        requestNotificationPermission()
 
         client.onEvent = { [weak self] event in
             self?.handleEvent(event)
@@ -591,12 +610,15 @@ final class AppViewModel: ObservableObject {
 
     private func startLiveTurnTimer() {
         turnStartTime = Date()
+        liveElapsedSeconds = 0
         liveTimer?.invalidate()
         liveTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, self.isGenerating, let start = self.turnStartTime else { return }
+                let sec = Date().timeIntervalSince(start)
+                self.liveElapsedSeconds = sec
                 if let lastIdx = self.messages.indices.last, self.messages[lastIdx].role == "assistant" {
-                    self.messages[lastIdx].elapsedSeconds = Date().timeIntervalSince(start)
+                    self.messages[lastIdx].elapsedSeconds = sec
                     self.renderTick += 1
                 }
             }
@@ -608,7 +630,33 @@ final class AppViewModel: ObservableObject {
         liveTimer = nil
         let elapsed = turnStartTime.map { Date().timeIntervalSince($0) }
         turnStartTime = nil
+        liveElapsedSeconds = 0
         return elapsed
+    }
+
+    private func requestNotificationPermission() {
+        guard Bundle.main.bundlePath.hasSuffix(".app") else { return }
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+    }
+
+    private func sendCompletionNotification(elapsed: Double?) {
+        guard Bundle.main.bundlePath.hasSuffix(".app") else { return }
+        // Notify when app is in background or task took >= 4s
+        guard !NSApp.isActive || (elapsed ?? 0) >= 4.0 else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "Antigrav 回复完成"
+        let timeStr: String
+        if let sec = elapsed, sec > 0 {
+            timeStr = sec < 60
+                ? String(format: "耗时 %.1fs", sec)
+                : String(format: "耗时 %dm %ds", Int(sec) / 60, Int(sec) % 60)
+        } else {
+            timeStr = "任务已完成"
+        }
+        content.body = "\(activeSessionTitle) · \(timeStr)"
+        content.sound = .default
+        let req = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(req, withCompletionHandler: nil)
     }
 
     private func timingKey(sessionId: String, assistantOrdinal: Int) -> String {
@@ -660,21 +708,20 @@ final class AppViewModel: ObservableObject {
 
     private func applySavedPreferencesIfNeeded() {
         let saved = savedConfigValues
-        // 1. Apply model first (changing model can reset effort on server)
+        var modelChanged = false
+
+        // 1. Apply model first if it differs (changing model can reset thought_level on server)
         if let modelOpt = modelOption,
            let targetModel = saved[modelOpt.id],
            !targetModel.isEmpty,
            modelOpt.currentValue != targetModel,
            modelOpt.options.contains(where: { $0.value == targetModel }) {
             selectConfig(configId: modelOpt.id, value: targetModel, persist: false)
+            modelChanged = true
         }
 
-        // 2. Apply effort, mode, and any other saved config options after a short delay
-        // so server-side model change doesn't overwrite them with model defaults
-        let targetSessionId = activeSessionId
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 250_000_000)
-            guard let self, self.activeSessionId == targetSessionId else { return }
+        let applyRest: @MainActor () -> Void = { [weak self] in
+            guard let self else { return }
             let latestSaved = self.savedConfigValues
             for opt in self.configOptions {
                 if opt.id == self.modelOption?.id { continue }
@@ -693,6 +740,17 @@ final class AppViewModel: ObservableObject {
                     self.selectMode(self.savedMode, persist: false)
                 }
             }
+        }
+
+        // Apply immediately when model didn't change, and also verify after 450ms in case server pushed defaults
+        if !modelChanged {
+            applyRest()
+        }
+        let targetSessionId = activeSessionId
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            guard let self, self.activeSessionId == targetSessionId else { return }
+            applyRest()
         }
     }
 
@@ -959,6 +1017,7 @@ final class AppViewModel: ObservableObject {
                     UserDefaults.standard.set(savedTurnTimings, forKey: "antigrav.turnTimings")
                 }
             }
+            sendCompletionNotification(elapsed: elapsed)
             renderTick += 1
             refreshSessions()
             flushNextQueuedMessage()
