@@ -75,6 +75,7 @@ struct ContentView: View {
                 .padding(.trailing, 8)
                 .padding(.bottom, 8)
                 .padding(.leading, vm.sidebarVisible ? 0 : 8)
+                .ignoresSafeArea(.container, edges: .top)
         }
         .background(windowShellBackground.ignoresSafeArea(.all))
         .preferredColorScheme(vm.preferredColorScheme)

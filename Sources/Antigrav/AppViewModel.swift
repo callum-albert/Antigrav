@@ -63,13 +63,9 @@ final class AppViewModel: ObservableObject {
     private var savedTurnTimings: [String: Double] = [:]
     private var liveTimer: Timer?
 
-    private var savedModel: String {
-        get { UserDefaults.standard.string(forKey: "antigrav.preferredModel") ?? "" }
-        set { UserDefaults.standard.set(newValue, forKey: "antigrav.preferredModel") }
-    }
-    private var savedEffort: String {
-        get { UserDefaults.standard.string(forKey: "antigrav.preferredEffort") ?? "" }
-        set { UserDefaults.standard.set(newValue, forKey: "antigrav.preferredEffort") }
+    private var savedConfigValues: [String: String] {
+        get { (UserDefaults.standard.dictionary(forKey: "antigrav.savedConfigValues") as? [String: String]) ?? [:] }
+        set { UserDefaults.standard.set(newValue, forKey: "antigrav.savedConfigValues") }
     }
     private var savedMode: String {
         get { UserDefaults.standard.string(forKey: "antigrav.preferredMode") ?? "" }
@@ -258,12 +254,12 @@ final class AppViewModel: ObservableObject {
         }
 
         var groups: [WorkspaceSessionGroup] = buckets.map { cwd, list in
-            // Sort sessions: active session pinned at top, then newest first
+            // Keep sessions within a workspace in stable order (never jump when switching active session)
             let sorted = list.sorted { a, b in
-                let aActive = a.id == activeSessionId
-                let bActive = b.id == activeSessionId
-                if aActive != bActive { return aActive }
-                return (a.updatedAt ?? .distantPast) > (b.updatedAt ?? .distantPast)
+                let ta = a.updatedAt ?? .distantPast
+                let tb = b.updatedAt ?? .distantPast
+                if ta != tb { return ta > tb }
+                return a.id < b.id
             }
             let hasActive = sorted.contains(where: { $0.id == activeSessionId })
             let name = URL(fileURLWithPath: cwd).lastPathComponent
@@ -640,16 +636,11 @@ final class AppViewModel: ObservableObject {
         guard let sid = activeSessionId else { return }
         if let idx = configOptions.firstIndex(where: { $0.id == configId }) {
             configOptions[idx].currentValue = value
-            let cat = configOptions[idx].category
-            if persist {
-                if configId == "model" || cat == "model" {
-                    savedModel = value
-                } else if configId == "reasoning_effort" || configId == "effort" || configId == "thinking_level" || cat == "thought_level" {
-                    savedEffort = value
-                } else if configId == "mode" || cat == "mode" {
-                    savedMode = value
-                }
-            }
+        }
+        if persist {
+            var dict = savedConfigValues
+            dict[configId] = value
+            savedConfigValues = dict
         }
         client.setConfigOption(sessionId: sid, configId: configId, value: value)
     }
@@ -668,23 +659,39 @@ final class AppViewModel: ObservableObject {
     }
 
     private func applySavedPreferencesIfNeeded() {
-        if !savedModel.isEmpty,
-           let opt = modelOption,
-           opt.currentValue != savedModel,
-           opt.options.contains(where: { $0.value == savedModel }) {
-            selectConfig(configId: opt.id, value: savedModel, persist: false)
+        let saved = savedConfigValues
+        // 1. Apply model first (changing model can reset effort on server)
+        if let modelOpt = modelOption,
+           let targetModel = saved[modelOpt.id],
+           !targetModel.isEmpty,
+           modelOpt.currentValue != targetModel,
+           modelOpt.options.contains(where: { $0.value == targetModel }) {
+            selectConfig(configId: modelOpt.id, value: targetModel, persist: false)
         }
-        if !savedEffort.isEmpty,
-           let opt = effortOption,
-           opt.currentValue != savedEffort,
-           opt.options.contains(where: { $0.value == savedEffort }) {
-            selectConfig(configId: opt.id, value: savedEffort, persist: false)
-        }
-        if !savedMode.isEmpty, currentMode != savedMode {
-            if let opt = modeConfigOption, opt.options.contains(where: { $0.value == savedMode }) {
-                selectMode(savedMode, persist: false)
-            } else if modes.contains(where: { $0.id == savedMode }) {
-                selectMode(savedMode, persist: false)
+
+        // 2. Apply effort, mode, and any other saved config options after a short delay
+        // so server-side model change doesn't overwrite them with model defaults
+        let targetSessionId = activeSessionId
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard let self, self.activeSessionId == targetSessionId else { return }
+            let latestSaved = self.savedConfigValues
+            for opt in self.configOptions {
+                if opt.id == self.modelOption?.id { continue }
+                if let val = latestSaved[opt.id],
+                   !val.isEmpty,
+                   opt.currentValue != val,
+                   opt.options.contains(where: { $0.value == val }) {
+                    self.selectConfig(configId: opt.id, value: val, persist: false)
+                }
+            }
+            if !self.savedMode.isEmpty, self.currentMode != self.savedMode {
+                if let modeOpt = self.modeConfigOption,
+                   modeOpt.options.contains(where: { $0.value == self.savedMode }) {
+                    self.selectMode(self.savedMode, persist: false)
+                } else if self.modes.contains(where: { $0.id == self.savedMode }) {
+                    self.selectMode(self.savedMode, persist: false)
+                }
             }
         }
     }
@@ -834,10 +841,9 @@ final class AppViewModel: ObservableObject {
             if let mode { currentMode = mode }
             if let tier, !tier.isEmpty { accountTier = tier }
             isLoadingHistory = false
-            // Restore saved model / effort / mode for new sessions
-            if !isLoad {
-                applySavedPreferencesIfNeeded()
-            } else {
+            // Restore saved model / effort / mode for both new and loaded sessions
+            applySavedPreferencesIfNeeded()
+            if isLoad {
                 restoreSavedTimingsForActiveSession()
             }
             renderTick += 1
