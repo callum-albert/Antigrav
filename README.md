@@ -23,9 +23,8 @@ bash ./build_dmg.sh
 
 ## 发布新版本
 
-推送 `v*` 格式的 Tag 即可通过 GitHub Actions 自动编译打包并发布 Release：
+本机使用 macOS 27 原生 SDK 编译并一键发布到 GitHub Release（保留完整 Liquid Glass 效果）：
 
 ```bash
-git tag v0.2.0
-git push origin v0.2.0
+bash ./release.sh v0.2.0
 ```
