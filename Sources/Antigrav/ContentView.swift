@@ -57,15 +57,27 @@ struct ContentView: View {
     }
 
     var body: some View {
-        NavigationSplitView(columnVisibility: $vm.columnVisibility) {
-            sidebarView
-                .navigationSplitViewColumnWidth(min: 236, ideal: 276, max: 350)
-        } detail: {
+        HStack(spacing: 0) {
+            if vm.sidebarVisible {
+                sidebarView
+                    .frame(width: 266)
+                    .transition(.move(edge: .leading).combined(with: .opacity))
+            }
+
             detailView
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(effectiveTheme == .dark ? 0.12 : 0.08), lineWidth: 1)
+                )
+                .shadow(color: .black.opacity(effectiveTheme == .dark ? 0.28 : 0.06), radius: 10, y: 2)
+                .padding(.top, 8)
+                .padding(.trailing, 8)
+                .padding(.bottom, 8)
+                .padding(.leading, vm.sidebarVisible ? 0 : 8)
         }
+        .background(windowShellBackground.ignoresSafeArea(.all))
         .preferredColorScheme(vm.preferredColorScheme)
-        .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
-        .navigationTitle(vm.activeSessionTitle)
         .alert("重命名会话", isPresented: Binding(
             get: { vm.renamingSession != nil },
             set: { if !$0 { vm.renamingSession = nil } }
@@ -117,123 +129,49 @@ struct ContentView: View {
                 .transition(.opacity)
             }
         }
-        .toolbar {
-            ToolbarItemGroup(placement: .primaryAction) {
-                Button {
-                    vm.createNewSession()
-                } label: {
-                    Label("新建对话", systemImage: "square.and.pencil")
-                }
-                .keyboardShortcut("n", modifiers: .command)
-                .help("新建对话 (⌘N)")
-
-                Menu {
-                    Picker("阅读主题", selection: $vm.readingTheme) {
-                        ForEach(ReadingTheme.allCases) { theme in
-                            Text(theme.label).tag(theme)
-                        }
-                    }
-                    Divider()
-                    Button("放大字号（\(vm.fontSize)pt）") {
-                        vm.fontSize = min(24, vm.fontSize + 1)
-                    }
-                    Button("缩小字号（\(vm.fontSize)pt）") {
-                        vm.fontSize = max(12, vm.fontSize - 1)
-                    }
-                    Button("重置字号（15pt）") {
-                        vm.fontSize = 15
-                    }
-                } label: {
-                    Label("阅读外观", systemImage: "textformat.size")
-                }
-                .help("阅读主题与字号")
-
-                Button {
-                    vm.refreshSessions()
-                } label: {
-                    Label("刷新会话", systemImage: "arrow.clockwise")
-                }
-                .help("刷新会话列表")
-
-                Menu {
-                    Text("Antigrav v\(UpdateManager.currentVersion)")
-                    Divider()
-                    Button {
-                        Task { @MainActor in
-                            await updater.checkForUpdates(manual: true)
-                        }
-                    } label: {
-                        Label("立即检查更新", systemImage: "arrow.down.circle")
-                    }
-                    Toggle("启动时自动检查更新", isOn: $updater.autoCheckEnabled)
-                    Button {
-                        updater.openReleasesPage()
-                    } label: {
-                        Label("查看 GitHub Releases", systemImage: "globe")
-                    }
-                } label: {
-                    Label("检查更新", systemImage: updateToolbarIcon)
-                }
-                .help("版本与更新通道")
-            }
-        }
     }
 
-    private var updateToolbarIcon: String {
-        if case .available = updater.state {
-            return "arrow.down.circle.badge.exclamationmark"
+    @ViewBuilder
+    private var windowShellBackground: some View {
+        switch effectiveTheme {
+        case .warm:
+            Color(red: 0.925, green: 0.896, blue: 0.808)
+        case .dark:
+            Rectangle().fill(.ultraThinMaterial).background(Color(red: 0.06, green: 0.065, blue: 0.08))
+        case .light, .system:
+            Rectangle().fill(.ultraThinMaterial).background(Color(red: 0.93, green: 0.94, blue: 0.96))
         }
-        return "arrow.down.circle"
     }
 
     // MARK: - Sidebar
 
     private var sidebarView: some View {
         VStack(spacing: 0) {
-            VStack(spacing: 10) {
-                // Workspace selector button
+            // Top bar aligned with traffic lights
+            HStack {
+                Spacer()
                 Button {
-                    vm.chooseWorkspace()
+                    vm.toggleSidebar()
                 } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "folder.fill")
-                            .foregroundStyle(.secondary)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(vm.workspaceName)
-                                .font(.system(size: 13, weight: .semibold))
-                                .lineLimit(1)
-                            Text(vm.workspacePath)
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                        }
-                        Spacer()
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 7)
-                    .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    Image(systemName: "sidebar.left")
+                        .font(.system(size: 13.5))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 26, height: 24)
                 }
                 .buttonStyle(.plain)
+                .help("隐藏侧边栏 (⌘S)")
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 8)
+            .padding(.bottom, 6)
 
-                // Scope segmented picker
-                Picker("范围", selection: $vm.sessionScope) {
-                    ForEach(SessionScope.allCases) { scope in
-                        Text(scope.rawValue).tag(scope)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-
-                // Search bar
+            // Compact Search Bar + Open Folder icon
+            HStack(spacing: 6) {
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
-                    TextField("搜索历史对话…", text: $vm.searchQuery)
+                    TextField("搜索对话…", text: $vm.searchQuery)
                         .textFieldStyle(.plain)
                         .font(.system(size: 12.5))
                     if !vm.searchQuery.isEmpty {
@@ -249,15 +187,24 @@ struct ContentView: View {
                 }
                 .padding(.horizontal, 9)
                 .padding(.vertical, 6)
-                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                Button {
+                    vm.chooseWorkspace()
+                } label: {
+                    Image(systemName: "folder.badge.plus")
+                        .font(.system(size: 13.5))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28, height: 28)
+                        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .help("打开工作区目录 (⌘O)")
             }
             .padding(.horizontal, 12)
-            .padding(.top, 10)
-            .padding(.bottom, 8)
+            .padding(.bottom, 10)
 
-            Divider().opacity(0.5)
-
-            // Sessions List grouped by workspace folder
+            // Workspace-grouped sessions (custom fixed header so chevron & '+' never jump on hover)
             if vm.groupedSessions.isEmpty {
                 VStack(spacing: 8) {
                     Spacer()
@@ -271,77 +218,98 @@ struct ContentView: View {
                 }
                 .frame(maxWidth: .infinity)
             } else {
-                List(selection: Binding(
-                    get: { vm.activeSessionId },
-                    set: { newId in
-                        if let newId, let found = vm.sessions.first(where: { $0.id == newId }) {
-                            vm.selectSession(found)
-                        }
-                    }
-                )) {
-                    ForEach(vm.groupedSessions) { group in
-                        Section {
-                            ForEach(group.sessions) { item in
-                                sessionRow(item)
-                                    .tag(item.id)
-                                    .contextMenu {
-                                        Button {
-                                            vm.beginRename(item)
-                                        } label: {
-                                            Label("重命名…", systemImage: "pencil")
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        ForEach(vm.groupedSessions) { group in
+                            let isCollapsed = vm.collapsedWorkspaces.contains(group.cwd)
+                            VStack(alignment: .leading, spacing: 2) {
+                                // Fixed-layout workspace header
+                                HStack(spacing: 6) {
+                                    Button {
+                                        vm.toggleWorkspaceGroup(group.cwd)
+                                    } label: {
+                                        HStack(spacing: 6) {
+                                            Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                                                .font(.system(size: 10, weight: .semibold))
+                                                .foregroundStyle(.secondary)
+                                                .frame(width: 12, alignment: .center)
+                                            Image(systemName: group.containsActive ? "folder.fill" : "folder")
+                                                .font(.system(size: 14))
+                                                .foregroundStyle(group.containsActive ? Color.accentColor : Color.secondary)
+                                            Text(group.folderName)
+                                                .font(.system(size: 12.5, weight: .semibold))
+                                                .foregroundStyle(group.containsActive ? Color.primary : Color.primary.opacity(0.8))
+                                                .lineLimit(1)
+                                            Text("\(group.sessions.count)")
+                                                .font(.system(size: 10.5))
+                                                .foregroundStyle(.tertiary)
+                                            Spacer(minLength: 4)
                                         }
-                                        if !item.cwd.isEmpty {
-                                            Button {
-                                                NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: item.cwd)
-                                            } label: {
-                                                Label("在访达中显示目录", systemImage: "folder")
-                                            }
-                                        }
-                                        Button {
-                                            let pb = NSPasteboard.general
-                                            pb.clearContents()
-                                            pb.setString(item.id, forType: .string)
-                                        } label: {
-                                            Label("复制会话 ID", systemImage: "doc.on.doc")
-                                        }
-                                        Divider()
-                                        Button(role: .destructive) {
-                                            vm.deletingSession = item
-                                        } label: {
-                                            Label("删除会话", systemImage: "trash")
-                                        }
+                                        .contentShape(Rectangle())
                                     }
-                            }
-                        } header: {
-                            HStack(spacing: 5) {
-                                Image(systemName: group.containsActive ? "folder.fill" : "folder")
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(group.containsActive ? Color.accentColor : Color.secondary)
-                                Text(group.folderName)
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(group.containsActive ? Color.primary : Color.secondary)
-                                    .lineLimit(1)
-                                Text("\(group.sessions.count)")
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(.tertiary)
-                                Spacer()
-                                Button {
-                                    vm.createNewSessionInWorkspace(group.cwd)
-                                } label: {
-                                    Image(systemName: "plus")
-                                        .font(.system(size: 10, weight: .semibold))
-                                        .foregroundStyle(.secondary)
+                                    .buttonStyle(.plain)
+
+                                    Button {
+                                        vm.createNewSessionInWorkspace(group.cwd)
+                                    } label: {
+                                        Image(systemName: "plus")
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .foregroundStyle(.secondary)
+                                            .frame(width: 22, height: 22)
+                                            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("在 \(group.folderName) 中新建对话")
                                 }
-                                .buttonStyle(.plain)
-                                .help("在 \(group.folderName) 中新建对话")
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 4)
+
+                                if !isCollapsed {
+                                    ForEach(group.sessions) { item in
+                                        sessionRow(item)
+                                            .contentShape(Rectangle())
+                                            .onTapGesture {
+                                                vm.selectSession(item)
+                                            }
+                                            .contextMenu {
+                                                Button {
+                                                    vm.beginRename(item)
+                                                } label: {
+                                                    Label("重命名…", systemImage: "pencil")
+                                                }
+                                                if !item.cwd.isEmpty {
+                                                    Button {
+                                                        NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: item.cwd)
+                                                    } label: {
+                                                        Label("在访达中显示目录", systemImage: "folder")
+                                                    }
+                                                }
+                                                Button {
+                                                    let pb = NSPasteboard.general
+                                                    pb.clearContents()
+                                                    pb.setString(item.id, forType: .string)
+                                                } label: {
+                                                    Label("复制会话 ID", systemImage: "doc.on.doc")
+                                                }
+                                                Divider()
+                                                Button(role: .destructive) {
+                                                    vm.deletingSession = item
+                                                } label: {
+                                                    Label("删除会话", systemImage: "trash")
+                                                }
+                                            }
+                                            .padding(.leading, 12)
+                                    }
+                                }
                             }
                         }
                     }
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 10)
                 }
-                .listStyle(.sidebar)
             }
 
-            Divider().opacity(0.5)
+            Divider().opacity(0.4)
 
             // Bottom Connection Footer
             HStack(spacing: 7) {
@@ -404,79 +372,105 @@ struct ContentView: View {
         )
     }
 
-    // MARK: - Detail Canvas + Floating Liquid Glass Composer with Soft Edge Fade
+    // MARK: - Detail Canvas + Minimalist Header + Floating Liquid Glass Composer
 
     private var detailView: some View {
-        ZStack(alignment: .bottom) {
-            ChatWebView(
-                messages: vm.messages,
-                renderTick: vm.renderTick,
-                isGenerating: vm.isGenerating,
-                theme: effectiveTheme,
-                fontSize: vm.fontSize
-            )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            // Floating top banners (update + error)
-            VStack(spacing: 8) {
-                updateBanner
-                if let err = vm.errorBanner {
-                    HStack(spacing: 8) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.orange)
-                        Text(err)
-                            .font(.system(size: 12.5))
-                            .lineLimit(2)
-                        Spacer()
-                        Button {
-                            vm.errorBanner = nil
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 11, weight: .semibold))
-                        }
-                        .buttonStyle(.plain)
+        VStack(spacing: 0) {
+            // Ultra-clean minimalist title header (top-right completely empty)
+            HStack(spacing: 10) {
+                if !vm.sidebarVisible {
+                    Color.clear.frame(width: 64, height: 1) // clear traffic lights when sidebar is hidden
+                    Button {
+                        vm.toggleSidebar()
+                    } label: {
+                        Image(systemName: "sidebar.left")
+                            .font(.system(size: 13.5))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 26, height: 24)
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 9)
-                    .liquidGlassSurface(cornerRadius: 14)
-                    .padding(.horizontal, 24)
+                    .buttonStyle(.plain)
+                    .help("显示侧边栏 (⌘S)")
                 }
+                Text(vm.activeSessionTitle)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(.primary.opacity(0.88))
+                    .lineLimit(1)
                 Spacer()
             }
-            .padding(.top, 10)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 10)
 
-            // Soft Apple-style bottom gradient fade so scrolling text dissolves smoothly behind the floating glass composer
-            LinearGradient(
-                stops: [
-                    .init(color: themeBaseColor.opacity(0.0), location: 0.0),
-                    .init(color: themeBaseColor.opacity(0.68), location: 0.45),
-                    .init(color: themeBaseColor.opacity(0.95), location: 1.0),
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .frame(height: 128)
-            .allowsHitTesting(false)
+            ZStack(alignment: .bottom) {
+                ChatWebView(
+                    messages: vm.messages,
+                    renderTick: vm.renderTick,
+                    isGenerating: vm.isGenerating,
+                    theme: effectiveTheme,
+                    fontSize: vm.fontSize
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            // Floating bottom stack: Slash menu + Queued strip + Permission card + Liquid Glass Composer
-            VStack(spacing: 8) {
-                if vm.isSlashMenuVisible {
-                    slashCommandMenu
+                // Floating top banners (update + error)
+                VStack(spacing: 8) {
+                    updateBanner
+                    if let err = vm.errorBanner {
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange)
+                            Text(err)
+                                .font(.system(size: 12.5))
+                                .lineLimit(2)
+                            Spacer()
+                            Button {
+                                vm.errorBanner = nil
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 11, weight: .semibold))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                        .liquidGlassSurface(cornerRadius: 14)
+                        .padding(.horizontal, 24)
+                    }
+                    Spacer()
                 }
-                if !vm.queuedMessages.isEmpty {
-                    queuedMessagesCard
+                .padding(.top, 6)
+
+                // Soft Apple-style bottom gradient fade
+                LinearGradient(
+                    stops: [
+                        .init(color: themeBaseColor.opacity(0.0), location: 0.0),
+                        .init(color: themeBaseColor.opacity(0.68), location: 0.45),
+                        .init(color: themeBaseColor.opacity(0.95), location: 1.0),
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: 128)
+                .allowsHitTesting(false)
+
+                // Floating bottom stack: Slash menu + Queued strip + Permission card + Liquid Glass Composer
+                VStack(spacing: 8) {
+                    if vm.isSlashMenuVisible {
+                        slashCommandMenu
+                    }
+                    if !vm.queuedMessages.isEmpty {
+                        queuedMessagesCard
+                    }
+                    if let perm = vm.pendingPermission {
+                        permissionCard(perm)
+                    }
+                    composerCard
                 }
-                if let perm = vm.pendingPermission {
-                    permissionCard(perm)
-                }
-                composerCard
+                .frame(maxWidth: 840)
+                .padding(.horizontal, 20)
+                .padding(.bottom, 12)
             }
-            .frame(maxWidth: 840)
-            .padding(.horizontal, 20)
-            .padding(.bottom, 12)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(backgroundLayer.ignoresSafeArea(.all))
+        .background(backgroundLayer)
     }
 
     private var themeBaseColor: Color {

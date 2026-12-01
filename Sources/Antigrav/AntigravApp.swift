@@ -38,9 +38,8 @@ struct AntigravApp: App {
                     updater.scheduleAutoCheck()
                 }
         }
-        .windowStyle(.automatic)
-        .windowToolbarStyle(.unified(showsTitle: true))
-        .defaultSize(width: 1160, height: 780)
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 1180, height: 800)
         .commands {
             CommandGroup(after: .appInfo) {
                 Button("检查更新…") {
@@ -50,11 +49,49 @@ struct AntigravApp: App {
                 }
                 Toggle("启动时自动检查更新", isOn: $updater.autoCheckEnabled)
             }
+            CommandGroup(replacing: .newItem) {
+                Button("新建对话") {
+                    vm.createNewSession()
+                }
+                .keyboardShortcut("n", modifiers: .command)
+
+                Button("打开工作区目录…") {
+                    vm.chooseWorkspace()
+                }
+                .keyboardShortcut("o", modifiers: .command)
+            }
             CommandGroup(after: .sidebar) {
                 Button("切换侧边栏") {
                     vm.toggleSidebar()
                 }
                 .keyboardShortcut("s", modifiers: .command)
+
+                Divider()
+
+                Menu("主题") {
+                    Picker("主题", selection: $vm.readingTheme) {
+                        ForEach(ReadingTheme.allCases) { theme in
+                            Text(theme.label).tag(theme)
+                        }
+                    }
+                }
+
+                Divider()
+
+                Button("放大字号（\(vm.fontSize)pt）") {
+                    vm.fontSize = min(24, vm.fontSize + 1)
+                }
+                .keyboardShortcut("+", modifiers: .command)
+
+                Button("缩小字号（\(vm.fontSize)pt）") {
+                    vm.fontSize = max(12, vm.fontSize - 1)
+                }
+                .keyboardShortcut("-", modifiers: .command)
+
+                Button("重置字号（15pt）") {
+                    vm.fontSize = 15
+                }
+                .keyboardShortcut("0", modifiers: .command)
             }
         }
     }

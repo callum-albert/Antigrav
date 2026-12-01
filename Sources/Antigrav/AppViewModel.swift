@@ -19,10 +19,9 @@ final class AppViewModel: ObservableObject {
     @Published var errorBanner: String?
 
     @Published var sessions: [SessionSummary] = []
-    @Published var sessionScope: SessionScope = .all {
-        didSet { refreshSessions() }
-    }
     @Published var searchQuery: String = ""
+    @Published var collapsedWorkspaces: Set<String> = []
+    @Published var sidebarVisible: Bool = true
 
     @Published var activeSessionId: String?
     @Published var activeSessionTitle: String = "新对话"
@@ -54,13 +53,15 @@ final class AppViewModel: ObservableObject {
     @Published var queuedMessages: [QueuedMessage] = []
     @Published var previewImage: NSImage?
     @Published var pendingPermission: PendingPermission?
-    @Published var columnVisibility: NavigationSplitViewVisibility = .all
 
     // Local display title overrides for renamed sessions (never touches agy internal DB)
     @Published var customTitles: [String: String] = [:]
     @Published var renamingSession: SessionSummary?
     @Published var renameDraft: String = ""
     @Published var deletingSession: SessionSummary?
+
+    private var savedTurnTimings: [String: Double] = [:]
+    private var liveTimer: Timer?
 
     private var savedModel: String {
         get { UserDefaults.standard.string(forKey: "antigrav.preferredModel") ?? "" }
@@ -96,6 +97,9 @@ final class AppViewModel: ObservableObject {
 
         if let savedTitles = UserDefaults.standard.dictionary(forKey: "antigrav.customTitles") as? [String: String] {
             self.customTitles = savedTitles
+        }
+        if let timings = UserDefaults.standard.dictionary(forKey: "antigrav.turnTimings") as? [String: Double] {
+            self.savedTurnTimings = timings
         }
 
         client.onEvent = { [weak self] event in
@@ -391,7 +395,17 @@ final class AppViewModel: ObservableObject {
 
     func toggleSidebar() {
         withAnimation(.easeInOut(duration: 0.2)) {
-            columnVisibility = (columnVisibility == .detailOnly) ? .all : .detailOnly
+            sidebarVisible.toggle()
+        }
+    }
+
+    func toggleWorkspaceGroup(_ cwd: String) {
+        withAnimation(.easeInOut(duration: 0.16)) {
+            if collapsedWorkspaces.contains(cwd) {
+                collapsedWorkspaces.remove(cwd)
+            } else {
+                collapsedWorkspaces.insert(cwd)
+            }
         }
     }
 
@@ -437,8 +451,7 @@ final class AppViewModel: ObservableObject {
 
     func refreshSessions() {
         guard isConnected else { return }
-        let cwd = sessionScope == .currentWorkspace ? workspacePath : nil
-        client.listSessions(cwd: cwd)
+        client.listSessions(cwd: nil)
     }
 
     func createNewSession() {
@@ -573,11 +586,49 @@ final class AppViewModel: ObservableObject {
             )
         )
         messages.append(ChatMessage(role: "assistant", modelName: activeModelDisplayName))
-        turnStartTime = Date()
+        startLiveTurnTimer()
         isGenerating = true
         renderTick += 1
 
         client.sendPrompt(sessionId: sid, text: finalText, images: imgs)
+    }
+
+    private func startLiveTurnTimer() {
+        turnStartTime = Date()
+        liveTimer?.invalidate()
+        liveTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.isGenerating, let start = self.turnStartTime else { return }
+                if let lastIdx = self.messages.indices.last, self.messages[lastIdx].role == "assistant" {
+                    self.messages[lastIdx].elapsedSeconds = Date().timeIntervalSince(start)
+                    self.renderTick += 1
+                }
+            }
+        }
+    }
+
+    private func stopLiveTurnTimer() -> Double? {
+        liveTimer?.invalidate()
+        liveTimer = nil
+        let elapsed = turnStartTime.map { Date().timeIntervalSince($0) }
+        turnStartTime = nil
+        return elapsed
+    }
+
+    private func timingKey(sessionId: String, assistantOrdinal: Int) -> String {
+        "\(sessionId)#\(assistantOrdinal)"
+    }
+
+    private func restoreSavedTimingsForActiveSession() {
+        guard let sid = activeSessionId else { return }
+        var ordinal = 0
+        for i in messages.indices where messages[i].role == "assistant" {
+            let key = timingKey(sessionId: sid, assistantOrdinal: ordinal)
+            if messages[i].elapsedSeconds == nil, let sec = savedTurnTimings[key] {
+                messages[i].elapsedSeconds = sec
+            }
+            ordinal += 1
+        }
     }
 
     func cancelGeneration() {
@@ -786,6 +837,8 @@ final class AppViewModel: ObservableObject {
             // Restore saved model / effort / mode for new sessions
             if !isLoad {
                 applySavedPreferencesIfNeeded()
+            } else {
+                restoreSavedTimingsForActiveSession()
             }
             renderTick += 1
             if !isLoad {
@@ -814,12 +867,18 @@ final class AppViewModel: ObservableObject {
 
         case .agentMessageChunk(let sid, let text):
             guard sid.isEmpty || sid == activeSessionId else { return }
+            if !isLoadingHistory && turnStartTime == nil {
+                startLiveTurnTimer()
+            }
             ensureAssistantMessage()
             messages[messages.count - 1].markdown += text
             renderTick += 1
 
         case .agentThoughtChunk(let sid, let text):
             guard sid.isEmpty || sid == activeSessionId else { return }
+            if !isLoadingHistory && turnStartTime == nil {
+                startLiveTurnTimer()
+            }
             ensureAssistantMessage()
             messages[messages.count - 1].thinking += text
             renderTick += 1
@@ -876,8 +935,7 @@ final class AppViewModel: ObservableObject {
                 sessionThoughtTokens += usage.thoughtTokens
                 sessionTotalTokens += usage.totalTokens
             }
-            let elapsed = turnStartTime.map { Date().timeIntervalSince($0) }
-            turnStartTime = nil
+            let elapsed = stopLiveTurnTimer()
             // Remove empty assistant placeholder if cancelled before output
             if let last = messages.last,
                last.role == "assistant",
@@ -889,6 +947,11 @@ final class AppViewModel: ObservableObject {
                       let lastIdx = messages.indices.last,
                       messages[lastIdx].role == "assistant" {
                 messages[lastIdx].elapsedSeconds = elapsed
+                if let sid = activeSessionId {
+                    let ordinal = messages.prefix(lastIdx).filter { $0.role == "assistant" }.count
+                    savedTurnTimings[timingKey(sessionId: sid, assistantOrdinal: ordinal)] = elapsed
+                    UserDefaults.standard.set(savedTurnTimings, forKey: "antigrav.turnTimings")
+                }
             }
             renderTick += 1
             refreshSessions()
