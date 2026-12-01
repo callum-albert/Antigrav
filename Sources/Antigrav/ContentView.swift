@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 extension View {
     @ViewBuilder
@@ -55,6 +56,7 @@ struct ContentView: View {
             detailView
         }
         .preferredColorScheme(vm.preferredColorScheme)
+        .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
         .navigationTitle(vm.activeSessionTitle)
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
@@ -320,19 +322,19 @@ struct ContentView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             // Bottom composer sits cleanly BELOW ChatWebView (never covers messages)
-            VStack(spacing: 10) {
+            VStack(spacing: 8) {
                 if let perm = vm.pendingPermission {
                     permissionCard(perm)
                 }
                 composerCard
             }
-            .frame(maxWidth: 1080)
-            .padding(.horizontal, 24)
-            .padding(.top, 8)
-            .padding(.bottom, 14)
+            .frame(maxWidth: 820)
+            .padding(.horizontal, 20)
+            .padding(.top, 4)
+            .padding(.bottom, 10)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(backgroundLayer)
+        .background(backgroundLayer.ignoresSafeArea(.all))
     }
 
     @ViewBuilder
@@ -541,7 +543,7 @@ struct ContentView: View {
     }
 
     private var composerCard: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 5) {
             // Attached images strip
             if !vm.attachedImages.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -552,23 +554,23 @@ struct ContentView: View {
                                     Image(nsImage: nsImg)
                                         .resizable()
                                         .scaledToFill()
-                                        .frame(width: 58, height: 58)
-                                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                        .frame(width: 46, height: 46)
+                                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                                         .overlay(
-                                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            RoundedRectangle(cornerRadius: 8, style: .continuous)
                                                 .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
                                         )
                                     Button {
                                         vm.removeAttachedImage(img.id)
                                     } label: {
                                         Image(systemName: "xmark.circle.fill")
-                                            .font(.system(size: 15))
+                                            .font(.system(size: 14))
                                             .foregroundStyle(.white, .red)
                                     }
                                     .buttonStyle(.plain)
-                                    .offset(x: 5, y: -5)
+                                    .offset(x: 4, y: -4)
                                 }
-                                .padding(.top, 5)
+                                .padding(.top, 4)
                                 .padding(.trailing, 4)
                             }
                         }
@@ -576,13 +578,13 @@ struct ContentView: View {
                 }
             }
 
-            // Text input area
+            // Text input area (compact by default)
             ZStack(alignment: .topLeading) {
                 if vm.draftText.isEmpty {
                     Text("输入问题（Enter 发送 · Shift+Enter 换行 · ⌘V 或拖拽图片）…")
-                        .font(.system(size: 14))
+                        .font(.system(size: 13.5))
                         .foregroundStyle(.tertiary)
-                        .padding(.top, 7)
+                        .padding(.top, 5)
                         .padding(.leading, 6)
                         .allowsHitTesting(false)
                 }
@@ -591,9 +593,10 @@ struct ContentView: View {
                     placeholder: "",
                     onSubmit: { vm.sendMessage() },
                     onPasteImage: { vm.pasteImageFromClipboard() },
-                    onDropImageURLs: { urls in vm.attachImages(from: urls) }
+                    onDropImageURLs: { urls in vm.attachImages(from: urls) },
+                    onDropNSImage: { img in vm.attachNSImage(img) }
                 )
-                .frame(minHeight: 34, maxHeight: 112)
+                .frame(minHeight: 26, maxHeight: 84)
             }
 
             // Bottom native control strip
@@ -688,7 +691,7 @@ struct ContentView: View {
                         vm.cancelGeneration()
                     } label: {
                         Image(systemName: "stop.circle.fill")
-                            .font(.system(size: 26))
+                            .font(.system(size: 22))
                             .foregroundStyle(.red)
                     }
                     .buttonStyle(.plain)
@@ -701,7 +704,7 @@ struct ContentView: View {
                         vm.sendMessage()
                     } label: {
                         Image(systemName: "arrow.up.circle.fill")
-                            .font(.system(size: 26))
+                            .font(.system(size: 22))
                             .foregroundStyle(canSend ? Color.accentColor : Color.secondary.opacity(0.4))
                     }
                     .buttonStyle(.plain)
@@ -710,19 +713,35 @@ struct ContentView: View {
                 }
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .liquidGlassSurface(cornerRadius: 20)
-        .shadow(color: .black.opacity(0.08), radius: 12, y: 4)
-        .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .liquidGlassSurface(cornerRadius: 16)
+        .shadow(color: .black.opacity(0.08), radius: 10, y: 3)
+        .onDrop(of: [.fileURL, .png, .tiff, .image], isTargeted: nil) { providers in
             var handled = false
             for provider in providers {
-                if provider.canLoadObject(ofClass: URL.self) {
+                if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
                     handled = true
-                    _ = provider.loadObject(ofClass: URL.self) { url, _ in
-                        guard let url else { return }
+                    provider.loadDataRepresentation(forTypeIdentifier: UTType.fileURL.identifier) { data, _ in
+                        guard let data, let url = URL(dataRepresentation: data, relativeTo: nil) else { return }
                         Task { @MainActor in
                             vm.attachImage(from: url)
+                        }
+                    }
+                } else if provider.hasItemConformingToTypeIdentifier(UTType.png.identifier) {
+                    handled = true
+                    provider.loadDataRepresentation(forTypeIdentifier: UTType.png.identifier) { data, _ in
+                        guard let data else { return }
+                        Task { @MainActor in
+                            vm.attachImageData(data, mimeType: "image/png")
+                        }
+                    }
+                } else if provider.hasItemConformingToTypeIdentifier(UTType.tiff.identifier) {
+                    handled = true
+                    provider.loadDataRepresentation(forTypeIdentifier: UTType.tiff.identifier) { data, _ in
+                        guard let data, let img = NSImage(data: data) else { return }
+                        Task { @MainActor in
+                            vm.attachNSImage(img)
                         }
                     }
                 }

@@ -43,6 +43,8 @@ final class AppViewModel: ObservableObject {
 
     private let client = ACPClient()
     private var isLoadingHistory: Bool = false
+    private var turnStartTime: Date?
+    private var keyMonitor: Any?
 
     init() {
         let savedWs = UserDefaults.standard.string(forKey: "antigrav.workspace")
@@ -61,7 +63,22 @@ final class AppViewModel: ObservableObject {
         client.onEvent = { [weak self] event in
             self?.handleEvent(event)
         }
+        installShortcutMonitor()
         connect()
+    }
+
+    private func installShortcutMonitor() {
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            let mods = event.modifierFlags.intersection([.control, .command, .option, .shift])
+            if mods == .control,
+               event.charactersIgnoringModifiers?.lowercased() == "s" {
+                Task { @MainActor [weak self] in
+                    self?.toggleSidebar()
+                }
+                return nil
+            }
+            return event
+        }
     }
 
     var filteredSessions: [SessionSummary] {
@@ -192,6 +209,7 @@ final class AppViewModel: ObservableObject {
             )
         )
         messages.append(ChatMessage(role: "assistant"))
+        turnStartTime = Date()
         isGenerating = true
         renderTick += 1
 
@@ -272,6 +290,23 @@ final class AppViewModel: ObservableObject {
             return added
         }
         return false
+    }
+
+    @discardableResult
+    func attachImageData(_ data: Data, mimeType: String = "image/png") -> Bool {
+        guard !data.isEmpty else { return false }
+        attachedImages.append(AttachedImage(mimeType: mimeType, data: data))
+        return true
+    }
+
+    @discardableResult
+    func attachNSImage(_ img: NSImage) -> Bool {
+        guard let tiff = img.tiffRepresentation,
+              let rep = NSBitmapImageRep(data: tiff),
+              let png = rep.representation(using: .png, properties: [:])
+        else { return false }
+        attachedImages.append(AttachedImage(mimeType: "image/png", data: png))
+        return true
     }
 
     @discardableResult
@@ -410,6 +445,8 @@ final class AppViewModel: ObservableObject {
 
         case .promptFinished:
             isGenerating = false
+            let elapsed = turnStartTime.map { Date().timeIntervalSince($0) }
+            turnStartTime = nil
             // Remove empty assistant placeholder if cancelled before output
             if let last = messages.last,
                last.role == "assistant",
@@ -417,6 +454,10 @@ final class AppViewModel: ObservableObject {
                last.thinking.isEmpty,
                last.tools.isEmpty {
                 messages.removeLast()
+            } else if let elapsed,
+                      let lastIdx = messages.indices.last,
+                      messages[lastIdx].role == "assistant" {
+                messages[lastIdx].elapsedSeconds = elapsed
             }
             renderTick += 1
             refreshSessions()

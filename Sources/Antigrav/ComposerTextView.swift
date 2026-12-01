@@ -5,6 +5,7 @@ final class SmartComposerNSTextView: NSTextView {
     var onSubmit: (() -> Void)?
     var onPasteImage: (() -> Bool)?
     var onDropImageURLs: (([URL]) -> Bool)?
+    var onDropNSImage: ((NSImage) -> Bool)?
 
     private static let imageExtensions: Set<String> = [
         "png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "heif", "tif", "tiff",
@@ -29,23 +30,37 @@ final class SmartComposerNSTextView: NSTextView {
 
     private func extractDraggedImageURLs(_ sender: NSDraggingInfo) -> [URL] {
         let pb = sender.draggingPasteboard
-        guard let urls = pb.readObjects(forClasses: [NSURL.self], options: [
+        var results: [URL] = []
+        if let urls = pb.readObjects(forClasses: [NSURL.self], options: [
             .urlReadingFileURLsOnly: true
-        ]) as? [URL] else {
-            return []
+        ]) as? [URL] {
+            results.append(contentsOf: urls)
         }
-        return urls.filter { Self.imageExtensions.contains($0.pathExtension.lowercased()) }
+        if results.isEmpty, let items = pb.pasteboardItems {
+            for item in items {
+                if let str = item.string(forType: .fileURL), let u = URL(string: str), u.isFileURL {
+                    results.append(u)
+                }
+            }
+        }
+        return results.filter { Self.imageExtensions.contains($0.pathExtension.lowercased()) }
+    }
+
+    private func hasDraggedImage(_ sender: NSDraggingInfo) -> Bool {
+        if !extractDraggedImageURLs(sender).isEmpty { return true }
+        let pb = sender.draggingPasteboard
+        return NSImage.canInit(with: pb)
     }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        if !extractDraggedImageURLs(sender).isEmpty {
+        if hasDraggedImage(sender) {
             return .copy
         }
         return super.draggingEntered(sender)
     }
 
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
-        if !extractDraggedImageURLs(sender).isEmpty {
+        if hasDraggedImage(sender) {
             return .copy
         }
         return super.draggingUpdated(sender)
@@ -54,6 +69,10 @@ final class SmartComposerNSTextView: NSTextView {
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         let imgURLs = extractDraggedImageURLs(sender)
         if !imgURLs.isEmpty, let onDropImageURLs, onDropImageURLs(imgURLs) {
+            return true
+        }
+        if let img = NSImage(pasteboard: sender.draggingPasteboard),
+           let onDropNSImage, onDropNSImage(img) {
             return true
         }
         return super.performDragOperation(sender)
@@ -66,6 +85,7 @@ struct ComposerTextView: NSViewRepresentable {
     var onSubmit: () -> Void
     var onPasteImage: () -> Bool
     var onDropImageURLs: ([URL]) -> Bool
+    var onDropNSImage: (NSImage) -> Bool
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -84,10 +104,10 @@ struct ComposerTextView: NSViewRepresentable {
         tv.isAutomaticDashSubstitutionEnabled = false
         tv.allowsUndo = true
         tv.drawsBackground = false
-        tv.font = NSFont.systemFont(ofSize: 14.5)
+        tv.font = NSFont.systemFont(ofSize: 13.5)
         tv.textColor = .labelColor
         tv.insertionPointColor = .controlAccentColor
-        tv.textContainerInset = NSSize(width: 2, height: 6)
+        tv.textContainerInset = NSSize(width: 2, height: 4)
         tv.isVerticallyResizable = true
         tv.isHorizontallyResizable = false
         tv.autoresizingMask = [.width]
@@ -97,6 +117,7 @@ struct ComposerTextView: NSViewRepresentable {
         tv.onSubmit = onSubmit
         tv.onPasteImage = onPasteImage
         tv.onDropImageURLs = onDropImageURLs
+        tv.onDropNSImage = onDropNSImage
 
         scroll.documentView = tv
         context.coordinator.textView = tv
@@ -108,6 +129,7 @@ struct ComposerTextView: NSViewRepresentable {
         tv.onSubmit = onSubmit
         tv.onPasteImage = onPasteImage
         tv.onDropImageURLs = onDropImageURLs
+        tv.onDropNSImage = onDropNSImage
         if tv.string != text && !tv.hasMarkedText() {
             tv.string = text
         }

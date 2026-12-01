@@ -20,12 +20,15 @@
       --code-bg: rgba(0, 0, 0, 0.045);
       --quote-bg: rgba(0, 0, 0, 0.03);
       --tokcost-bg: rgba(0, 0, 0, 0.035);
+      --tc-green: #1e8e3e;
+      --tc-red: #d93025;
+      --tc-amber: #b06000;
     }
 
     @media (prefers-color-scheme: dark) {
       html[data-theme="system"] {
-        --user-bg: rgba(255, 255, 255, 0.07);
-        --user-border: rgba(255, 255, 255, 0.10);
+        --user-bg: rgba(10, 132, 255, 0.16);
+        --user-border: rgba(10, 132, 255, 0.28);
         --border: rgba(255, 255, 255, 0.10);
         --text: #f2f2f7;
         --muted: #98989d;
@@ -33,13 +36,16 @@
         --code-bg: rgba(255, 255, 255, 0.065);
         --quote-bg: rgba(255, 255, 255, 0.04);
         --tokcost-bg: rgba(255, 255, 255, 0.05);
+        --tc-green: #52d17c;
+        --tc-red: #ff6961;
+        --tc-amber: #ffb340;
       }
     }
 
     html[data-theme="light"] {
       --bg: transparent;
-      --user-bg: #f1f3f6;
-      --user-border: #e3e7ed;
+      --user-bg: rgba(0, 122, 255, 0.10);
+      --user-border: rgba(0, 122, 255, 0.20);
       --border: #e5e7eb;
       --text: #1d1d1f;
       --muted: #6e6e73;
@@ -47,12 +53,15 @@
       --code-bg: #f3f4f6;
       --quote-bg: #f7f8fa;
       --tokcost-bg: #f3f4f6;
+      --tc-green: #1e8e3e;
+      --tc-red: #d93025;
+      --tc-amber: #b06000;
     }
 
     html[data-theme="dark"] {
       --bg: transparent;
-      --user-bg: #22252e;
-      --user-border: #2f3340;
+      --user-bg: rgba(10, 132, 255, 0.16);
+      --user-border: rgba(10, 132, 255, 0.28);
       --border: rgba(255, 255, 255, 0.09);
       --text: #f2f2f7;
       --muted: #98989d;
@@ -60,12 +69,15 @@
       --code-bg: #1c1f26;
       --quote-bg: rgba(255, 255, 255, 0.04);
       --tokcost-bg: rgba(255, 255, 255, 0.05);
+      --tc-green: #52d17c;
+      --tc-red: #ff6961;
+      --tc-amber: #ffb340;
     }
 
     html[data-theme="warm"] {
       --bg: transparent;
-      --user-bg: #ede5cc;
-      --user-border: #dfd3b0;
+      --user-bg: #eadfc2;
+      --user-border: #d9c89f;
       --border: #e2d7b8;
       --text: #2c261e;
       --muted: #6f6554;
@@ -73,6 +85,9 @@
       --code-bg: #efe7d0;
       --quote-bg: #f2ebd6;
       --tokcost-bg: #efe7d0;
+      --tc-green: #257a3e;
+      --tc-red: #c2352b;
+      --tc-amber: #9e5a00;
     }
 
     * { box-sizing: border-box; }
@@ -114,7 +129,7 @@
       font-size: 14px;
     }
 
-    /* Full-width official-desktop-style conversation stream */
+    /* Right-aligned user bubble, left-aligned full-width assistant reading stream */
     .msg {
       width: 100%;
       display: flex;
@@ -122,24 +137,25 @@
       gap: 6px;
     }
 
+    .msg.user {
+      align-items: flex-end;
+    }
     .msg.user .prompt-box {
-      width: 100%;
+      width: fit-content;
+      max-width: 78%;
       background: var(--user-bg);
       border: 1px solid var(--user-border);
-      border-radius: 12px;
-      padding: 12px 16px;
-    }
-    .msg.user .prompt-label {
-      font-size: 11px;
-      font-weight: 600;
-      color: var(--muted);
-      margin-bottom: 4px;
-      letter-spacing: 0.02em;
+      border-radius: 16px 16px 4px 16px;
+      padding: 10px 15px;
     }
 
     .msg.assistant {
+      align-items: flex-start;
       padding: 4px 2px 16px;
       border-bottom: 1px solid var(--border);
+    }
+    .msg.assistant > * {
+      width: 100%;
     }
     .msg.assistant:last-child {
       border-bottom: none;
@@ -302,15 +318,23 @@
     .tokcost-pill {
       display: inline-flex;
       align-items: center;
-      gap: 4px;
+      flex-wrap: wrap;
+      gap: 6px;
       margin-top: 10px;
-      padding: 3px 10px;
+      padding: 3px 11px;
       border-radius: 999px;
       background: var(--tokcost-bg);
       border: 1px solid var(--border);
       font-size: 12px;
+      font-weight: 500;
       color: var(--muted);
+      width: auto !important;
     }
+    .tc-green { color: var(--tc-green); }
+    .tc-red { color: var(--tc-red); }
+    .tc-amber { color: var(--tc-amber); }
+    .tc-sep { opacity: 0.45; }
+    .tc-time { color: var(--muted); font-variant-numeric: tabular-nums; }
 
     .katex-display {
       overflow-x: auto;
@@ -428,6 +452,37 @@
       return { markdown: cleaned.trimEnd(), tokcostLines };
     }
 
+    function formatElapsed(sec) {
+      if (typeof sec !== "number" || !isFinite(sec) || sec <= 0) return "";
+      if (sec < 60) return `耗时 ${sec.toFixed(1)}s`;
+      const m = Math.floor(sec / 60);
+      const s = Math.round(sec % 60);
+      return `耗时 ${m}m ${s}s`;
+    }
+
+    function renderTokcostPillHtml(lastTokcostLine, elapsedSeconds) {
+      const parts = [];
+      if (lastTokcostLine) {
+        const segs = lastTokcostLine.split("·").map((s) => s.trim()).filter(Boolean);
+        for (const seg of segs) {
+          let cls = "";
+          if (seg.includes("🔴")) cls = "tc-red";
+          else if (seg.includes("🟢")) cls = "tc-green";
+          else if (seg.includes("🟡")) cls = "tc-amber";
+          const cleanText = seg.replace(/[🔴🟢🟡]/g, "").trim();
+          if (cleanText) {
+            parts.push(`<span class="${cls}">${escapeHtml(cleanText)}</span>`);
+          }
+        }
+      }
+      const timeStr = formatElapsed(elapsedSeconds);
+      if (timeStr) {
+        parts.push(`<span class="tc-time">${escapeHtml(timeStr)}</span>`);
+      }
+      if (!parts.length) return "";
+      return parts.join(`<span class="tc-sep">·</span>`);
+    }
+
     function renderMarkdown(rawMd) {
       let md = rewriteLocalImages(rawMd || "");
 
@@ -510,10 +565,6 @@
         if (m.role === "user") {
           const box = document.createElement("div");
           box.className = "prompt-box";
-          const lbl = document.createElement("div");
-          lbl.className = "prompt-label";
-          lbl.textContent = "你";
-          box.appendChild(lbl);
 
           if (m.markdown && m.markdown.trim()) {
             const body = document.createElement("div");
@@ -620,14 +671,14 @@
           el.appendChild(wrap);
         }
 
-        if (tokcostLines.length) {
+        const lastTokcost = tokcostLines.length ? tokcostLines[tokcostLines.length - 1] : "";
+        const pillHtml = renderTokcostPillHtml(lastTokcost, m.elapsedSeconds);
+        if (pillHtml) {
           const pillWrap = document.createElement("div");
-          for (const line of tokcostLines) {
-            const pill = document.createElement("span");
-            pill.className = "tokcost-pill";
-            pill.textContent = line;
-            pillWrap.appendChild(pill);
-          }
+          const pill = document.createElement("span");
+          pill.className = "tokcost-pill";
+          pill.innerHTML = pillHtml;
+          pillWrap.appendChild(pill);
           el.appendChild(pillWrap);
         }
 
