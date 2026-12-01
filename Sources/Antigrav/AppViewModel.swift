@@ -1,0 +1,408 @@
+import AppKit
+import Foundation
+import SwiftUI
+
+@MainActor
+final class AppViewModel: ObservableObject {
+    @Published var workspacePath: String {
+        didSet { UserDefaults.standard.set(workspacePath, forKey: "antigrav.workspace") }
+    }
+    @Published var readingTheme: ReadingTheme {
+        didSet { UserDefaults.standard.set(readingTheme.rawValue, forKey: "antigrav.theme") }
+    }
+    @Published var fontSize: Int {
+        didSet { UserDefaults.standard.set(fontSize, forKey: "antigrav.fontSize") }
+    }
+
+    @Published var isConnected: Bool = false
+    @Published var statusText: String = "正在连接 agy acp…"
+    @Published var errorBanner: String?
+
+    @Published var sessions: [SessionSummary] = []
+    @Published var sessionScope: SessionScope = .currentWorkspace {
+        didSet { refreshSessions() }
+    }
+    @Published var searchQuery: String = ""
+
+    @Published var activeSessionId: String?
+    @Published var activeSessionTitle: String = "新对话"
+    @Published var messages: [ChatMessage] = []
+    @Published var renderTick: Int = 0
+    @Published var isGenerating: Bool = false
+
+    @Published var configOptions: [ConfigOption] = []
+    @Published var modes: [ModeInfo] = []
+    @Published var currentMode: String = ""
+    @Published var contextUsed: Int = 0
+    @Published var contextSize: Int = 0
+
+    @Published var draftText: String = ""
+    @Published var attachedImages: [AttachedImage] = []
+    @Published var pendingPermission: PendingPermission?
+    @Published var columnVisibility: NavigationSplitViewVisibility = .all
+
+    private let client = ACPClient()
+    private var isLoadingHistory: Bool = false
+
+    init() {
+        let savedWs = UserDefaults.standard.string(forKey: "antigrav.workspace")
+        if let savedWs, FileManager.default.fileExists(atPath: savedWs) {
+            self.workspacePath = savedWs
+        } else {
+            self.workspacePath = FileManager.default.homeDirectoryForCurrentUser.path
+        }
+
+        let savedTheme = UserDefaults.standard.string(forKey: "antigrav.theme") ?? ReadingTheme.system.rawValue
+        self.readingTheme = ReadingTheme(rawValue: savedTheme) ?? .system
+
+        let savedFont = UserDefaults.standard.integer(forKey: "antigrav.fontSize")
+        self.fontSize = (12...24).contains(savedFont) ? savedFont : 15
+
+        client.onEvent = { [weak self] event in
+            self?.handleEvent(event)
+        }
+        connect()
+    }
+
+    var filteredSessions: [SessionSummary] {
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let base = sessions
+        guard !q.isEmpty else { return base }
+        return base.filter {
+            $0.displayTitle.lowercased().contains(q)
+                || $0.folderName.lowercased().contains(q)
+                || $0.id.lowercased().contains(q)
+        }
+    }
+
+    var workspaceName: String {
+        URL(fileURLWithPath: workspacePath).lastPathComponent
+    }
+
+    var modelOption: ConfigOption? {
+        configOptions.first(where: { $0.id == "model" || $0.category == "model" })
+    }
+
+    var effortOption: ConfigOption? {
+        configOptions.first(where: {
+            $0.id == "reasoning_effort"
+                || $0.id == "effort"
+                || $0.id == "thinking_level"
+                || $0.category == "thought_level"
+        })
+    }
+
+    var modeConfigOption: ConfigOption? {
+        configOptions.first(where: { $0.id == "mode" || $0.category == "mode" })
+    }
+
+    var contextUsageLabel: String? {
+        guard contextUsed > 0 else { return nil }
+        let usedK = Double(contextUsed) / 1000.0
+        if contextSize > 0 {
+            let sizeK = Double(contextSize) / 1000.0
+            return String(format: "%.1fk / %.0fk", usedK, sizeK)
+        }
+        return String(format: "%.1fk", usedK)
+    }
+
+    // MARK: - Lifecycle & Actions
+
+    func connect() {
+        isConnected = false
+        errorBanner = nil
+        statusText = "正在启动 agy acp…"
+        client.start(cwd: workspacePath)
+    }
+
+    func shutdown() {
+        client.stop()
+    }
+
+    func refreshSessions() {
+        guard isConnected else { return }
+        let cwd = sessionScope == .currentWorkspace ? workspacePath : nil
+        client.listSessions(cwd: cwd)
+    }
+
+    func createNewSession() {
+        guard isConnected else {
+            connect()
+            return
+        }
+        isLoadingHistory = false
+        isGenerating = false
+        messages = []
+        activeSessionTitle = "新对话"
+        contextUsed = 0
+        contextSize = 0
+        renderTick += 1
+        client.newSession(cwd: workspacePath)
+    }
+
+    func selectSession(_ summary: SessionSummary) {
+        guard isConnected else { return }
+        if summary.id == activeSessionId && !messages.isEmpty { return }
+        isLoadingHistory = true
+        isGenerating = false
+        messages = []
+        activeSessionId = summary.id
+        activeSessionTitle = summary.displayTitle
+        contextUsed = 0
+        contextSize = 0
+        renderTick += 1
+        let targetCwd = summary.cwd.isEmpty ? workspacePath : summary.cwd
+        client.loadSession(sessionId: summary.id, cwd: targetCwd)
+    }
+
+    func sendMessage() {
+        let text = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let imgs = attachedImages
+        guard !text.isEmpty || !imgs.isEmpty else { return }
+        guard let sid = activeSessionId, isConnected else {
+            errorBanner = "尚未连接到 agy 会话，正在尝试重新连接…"
+            connect()
+            return
+        }
+
+        errorBanner = nil
+        draftText = ""
+        attachedImages = []
+
+        // Optimistically append user message + placeholder assistant bubble
+        messages.append(
+            ChatMessage(
+                role: "user",
+                markdown: text,
+                images: imgs.map(\.dataUrl)
+            )
+        )
+        messages.append(ChatMessage(role: "assistant"))
+        isGenerating = true
+        renderTick += 1
+
+        client.sendPrompt(sessionId: sid, text: text, images: imgs)
+    }
+
+    func cancelGeneration() {
+        guard let sid = activeSessionId else { return }
+        client.cancelPrompt(sessionId: sid)
+    }
+
+    func selectConfig(configId: String, value: String) {
+        guard let sid = activeSessionId else { return }
+        if let idx = configOptions.firstIndex(where: { $0.id == configId }) {
+            configOptions[idx].currentValue = value
+        }
+        client.setConfigOption(sessionId: sid, configId: configId, value: value)
+    }
+
+    func selectMode(_ modeId: String) {
+        guard let sid = activeSessionId else { return }
+        currentMode = modeId
+        if let opt = modeConfigOption {
+            selectConfig(configId: opt.id, value: modeId)
+        } else {
+            client.setMode(sessionId: sid, modeId: modeId)
+        }
+    }
+
+    func answerPermission(_ optionId: String?) {
+        guard let req = pendingPermission else { return }
+        pendingPermission = nil
+        client.answerPermission(rpcId: req.rpcId, optionId: optionId)
+    }
+
+    func chooseWorkspace() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = "选择工作区"
+        panel.directoryURL = URL(fileURLWithPath: workspacePath)
+        if panel.runModal() == .OK, let url = panel.url {
+            workspacePath = url.path
+            connect()
+        }
+    }
+
+    func pickImagesFromPanel() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.allowedContentTypes = [.png, .jpeg, .webP, .gif, .bmp]
+        panel.prompt = "添加图片"
+        if panel.runModal() == .OK {
+            for url in panel.urls {
+                attachImage(from: url)
+            }
+        }
+    }
+
+    @discardableResult
+    func pasteImageFromClipboard() -> Bool {
+        let pb = NSPasteboard.general
+        if let img = NSImage(pasteboard: pb),
+           let tiff = img.tiffRepresentation,
+           let rep = NSBitmapImageRep(data: tiff),
+           let png = rep.representation(using: .png, properties: [:]) {
+            attachedImages.append(AttachedImage(mimeType: "image/png", data: png))
+            return true
+        }
+        if let urls = pb.readObjects(forClasses: [NSURL.self]) as? [URL] {
+            var added = false
+            for url in urls where url.isFileURL {
+                if attachImage(from: url) { added = true }
+            }
+            return added
+        }
+        return false
+    }
+
+    @discardableResult
+    private func attachImage(from url: URL) -> Bool {
+        let ext = url.pathExtension.lowercased()
+        let mimeMap = [
+            "png": "image/png",
+            "jpg": "image/jpeg",
+            "jpeg": "image/jpeg",
+            "webp": "image/webp",
+            "gif": "image/gif",
+            "bmp": "image/bmp",
+        ]
+        guard let mime = mimeMap[ext], let data = try? Data(contentsOf: url) else { return false }
+        attachedImages.append(AttachedImage(mimeType: mime, data: data))
+        return true
+    }
+
+    func removeAttachedImage(_ id: UUID) {
+        attachedImages.removeAll { $0.id == id }
+    }
+
+    // MARK: - ACP Event Handling
+
+    private func handleEvent(_ event: ACPEvent) {
+        switch event {
+        case .initialized(let name, let version):
+            isConnected = true
+            statusText = version.isEmpty ? name : "\(name) \(version)"
+            refreshSessions()
+            client.newSession(cwd: workspacePath)
+
+        case .sessionReady(let sid, let opts, let availableModes, let mode, let isLoad):
+            activeSessionId = sid
+            if !opts.isEmpty { configOptions = opts }
+            if !availableModes.isEmpty { modes = availableModes }
+            if let mode { currentMode = mode }
+            isLoadingHistory = false
+            renderTick += 1
+            if !isLoad {
+                refreshSessions()
+            }
+
+        case .sessionsListed(let list):
+            sessions = list.sorted {
+                ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast)
+            }
+
+        case .userMessageChunk(let sid, let text, let images):
+            guard sid.isEmpty || sid == activeSessionId else { return }
+            if isLoadingHistory {
+                if let last = messages.last, last.role == "user" {
+                    messages[messages.count - 1].markdown += text
+                    messages[messages.count - 1].images.append(contentsOf: images)
+                } else {
+                    messages.append(ChatMessage(role: "user", markdown: text, images: images))
+                }
+                renderTick += 1
+            }
+
+        case .agentMessageChunk(let sid, let text):
+            guard sid.isEmpty || sid == activeSessionId else { return }
+            ensureAssistantMessage()
+            messages[messages.count - 1].markdown += text
+            renderTick += 1
+
+        case .agentThoughtChunk(let sid, let text):
+            guard sid.isEmpty || sid == activeSessionId else { return }
+            ensureAssistantMessage()
+            messages[messages.count - 1].thinking += text
+            renderTick += 1
+
+        case .toolCall(let sid, let tool):
+            guard sid.isEmpty || sid == activeSessionId else { return }
+            ensureAssistantMessage()
+            var tools = messages[messages.count - 1].tools
+            if let idx = tools.firstIndex(where: { $0.id == tool.id }) {
+                tools[idx] = tool
+            } else {
+                tools.append(tool)
+            }
+            messages[messages.count - 1].tools = tools
+            renderTick += 1
+
+        case .toolCallUpdate(let sid, let callId, let title, let status, let output):
+            guard sid.isEmpty || sid == activeSessionId else { return }
+            ensureAssistantMessage()
+            var tools = messages[messages.count - 1].tools
+            if let idx = tools.firstIndex(where: { $0.id == callId }) {
+                if let title { tools[idx].title = title }
+                if let status { tools[idx].status = status }
+                if let output, !output.isEmpty { tools[idx].output = output }
+                messages[messages.count - 1].tools = tools
+                renderTick += 1
+            }
+
+        case .configUpdated(let opts):
+            configOptions = opts
+            if let modeOpt = modeConfigOption {
+                currentMode = modeOpt.currentValue
+            }
+
+        case .currentModeUpdated(let mode):
+            currentMode = mode
+
+        case .sessionTitleUpdated(let sid, let title):
+            if sid == activeSessionId {
+                activeSessionTitle = title
+            }
+            refreshSessions()
+
+        case .usageUpdated(let used, let size):
+            contextUsed = used
+            contextSize = size
+
+        case .promptFinished:
+            isGenerating = false
+            // Remove empty assistant placeholder if cancelled before output
+            if let last = messages.last,
+               last.role == "assistant",
+               last.markdown.isEmpty,
+               last.thinking.isEmpty,
+               last.tools.isEmpty {
+                messages.removeLast()
+            }
+            renderTick += 1
+            refreshSessions()
+
+        case .permissionRequested(let req):
+            pendingPermission = req
+
+        case .error(let msg):
+            errorBanner = msg
+
+        case .disconnected(let reason):
+            isConnected = false
+            isGenerating = false
+            statusText = "已断开"
+            errorBanner = reason
+        }
+    }
+
+    private func ensureAssistantMessage() {
+        if messages.last?.role != "assistant" {
+            messages.append(ChatMessage(role: "assistant"))
+        }
+    }
+}

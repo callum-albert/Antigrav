@@ -1,0 +1,126 @@
+import Foundation
+
+struct SessionSummary: Identifiable, Hashable {
+    let id: String
+    let cwd: String
+    let title: String
+    let updatedAt: Date?
+
+    var displayTitle: String {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? String(id.prefix(8)) : trimmed
+    }
+
+    var folderName: String {
+        guard !cwd.isEmpty else { return "" }
+        return URL(fileURLWithPath: cwd).lastPathComponent
+    }
+}
+
+struct ConfigChoice: Identifiable, Hashable {
+    var id: String { value }
+    let value: String
+    let name: String
+    let description: String
+}
+
+struct ConfigOption: Identifiable, Hashable {
+    let id: String
+    let name: String
+    let category: String
+    var currentValue: String
+    let options: [ConfigChoice]
+
+    var currentLabel: String {
+        options.first(where: { $0.value == currentValue })?.name ?? currentValue
+    }
+}
+
+struct ModeInfo: Identifiable, Hashable {
+    let id: String
+    let name: String
+    let description: String
+}
+
+struct PermissionOption: Identifiable, Hashable {
+    var id: String { optionId }
+    let optionId: String
+    let name: String
+    let kind: String
+}
+
+struct PendingPermission: Identifiable {
+    let id = UUID()
+    let rpcId: Any
+    let sessionId: String
+    let toolCallId: String
+    let title: String
+    let kind: String
+    let inputPreview: String
+    let options: [PermissionOption]
+}
+
+struct AttachedImage: Identifiable {
+    let id = UUID()
+    let mimeType: String
+    let data: Data
+    var base64: String { data.base64EncodedString() }
+    var dataUrl: String { "data:\(mimeType);base64,\(base64)" }
+}
+
+struct ToolActivity: Identifiable, Codable {
+    let id: String
+    var title: String
+    var kind: String
+    var status: String
+    var output: String
+}
+
+struct ChatMessage: Identifiable, Codable {
+    let id: String
+    let role: String // "user" | "assistant"
+    var markdown: String
+    var thinking: String
+    var images: [String] // data URLs or local paths
+    var tools: [ToolActivity]
+    var createdAt: Double
+
+    init(
+        id: String = UUID().uuidString,
+        role: String,
+        markdown: String = "",
+        thinking: String = "",
+        images: [String] = [],
+        tools: [ToolActivity] = [],
+        createdAt: Double = Date().timeIntervalSince1970
+    ) {
+        self.id = id
+        self.role = role
+        self.markdown = markdown
+        self.thinking = thinking
+        self.images = images
+        self.tools = tools
+        self.createdAt = createdAt
+    }
+}
+
+enum ReadingTheme: String, CaseIterable, Identifiable {
+    case system = "system"
+    case warm = "warm"
+    case dark = "dark"
+
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .system: return "跟随系统"
+        case .warm: return "护眼暖纸"
+        case .dark: return "深邃暗夜"
+        }
+    }
+}
+
+enum SessionScope: String, CaseIterable, Identifiable {
+    case currentWorkspace = "当前目录"
+    case all = "全部会话"
+    var id: String { rawValue }
+}

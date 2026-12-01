@@ -1,0 +1,564 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="system">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
+  <script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11.4.0/dist/mermaid.min.js"></script>
+  <style>
+    :root {
+      --font-size: 15px;
+      --bg: transparent;
+      --card: rgba(255, 255, 255, 0.72);
+      --user-bg: rgba(0, 122, 255, 0.11);
+      --user-border: rgba(0, 122, 255, 0.22);
+      --border: rgba(0, 0, 0, 0.08);
+      --text: #1d1d1f;
+      --muted: #6e6e73;
+      --accent: #007aff;
+      --code-bg: rgba(0, 0, 0, 0.045);
+      --quote-bg: rgba(0, 0, 0, 0.03);
+      --shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
+    }
+
+    @media (prefers-color-scheme: dark) {
+      html[data-theme="system"] {
+        --card: rgba(38, 38, 42, 0.68);
+        --user-bg: rgba(10, 132, 255, 0.18);
+        --user-border: rgba(10, 132, 255, 0.30);
+        --border: rgba(255, 255, 255, 0.10);
+        --text: #f5f5f7;
+        --muted: #98989d;
+        --accent: #0a84ff;
+        --code-bg: rgba(255, 255, 255, 0.07);
+        --quote-bg: rgba(255, 255, 255, 0.04);
+        --shadow: 0 2px 6px rgba(0, 0, 0, 0.20);
+      }
+    }
+
+    html[data-theme="warm"] {
+      --bg: #f8f4e8;
+      --card: #fffdf7;
+      --user-bg: #efe7d2;
+      --user-border: #dfd3b5;
+      --border: #e6ddc7;
+      --text: #2c2822;
+      --muted: #70685a;
+      --accent: #9a5b25;
+      --code-bg: #f2ead8;
+      --quote-bg: #f6f0e2;
+      --shadow: 0 1px 3px rgba(70, 50, 20, 0.05);
+    }
+
+    html[data-theme="dark"] {
+      --bg: #16171b;
+      --card: #1f2128;
+      --user-bg: rgba(10, 132, 255, 0.18);
+      --user-border: rgba(10, 132, 255, 0.30);
+      --border: rgba(255, 255, 255, 0.09);
+      --text: #f2f2f7;
+      --muted: #98989d;
+      --accent: #0a84ff;
+      --code-bg: #14161b;
+      --quote-bg: rgba(255, 255, 255, 0.04);
+      --shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", sans-serif;
+      font-size: var(--font-size);
+      line-height: 1.72;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    #root {
+      max-width: 820px;
+      margin: 0 auto;
+      padding: 18px 24px 168px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .empty-state {
+      margin-top: 16vh;
+      text-align: center;
+      color: var(--muted);
+    }
+    .empty-state h2 {
+      font-size: 22px;
+      font-weight: 600;
+      color: var(--text);
+      margin: 0 0 8px;
+      letter-spacing: -0.02em;
+    }
+    .empty-state p {
+      margin: 0;
+      font-size: 14px;
+    }
+
+    .msg {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .msg.user {
+      align-items: flex-end;
+    }
+    .msg.user .bubble {
+      max-width: 86%;
+      background: var(--user-bg);
+      border: 1px solid var(--user-border);
+      border-radius: 18px 18px 6px 18px;
+      padding: 11px 16px;
+    }
+    .msg.assistant .bubble {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 16px 20px;
+      box-shadow: var(--shadow);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+    }
+
+    .msg-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11.5px;
+      color: var(--muted);
+      margin-bottom: 6px;
+    }
+    .copy-pill {
+      font: inherit;
+      font-size: 11px;
+      color: var(--muted);
+      background: transparent;
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 2px 9px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .copy-pill:hover {
+      color: var(--accent);
+      border-color: var(--accent);
+    }
+
+    details.disclosure {
+      margin: 0 0 10px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--quote-bg);
+      padding: 6px 11px;
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+    details.disclosure summary {
+      cursor: pointer;
+      user-select: none;
+      font-weight: 500;
+      list-style: none;
+    }
+    details.disclosure summary::-webkit-details-marker { display: none; }
+    details.disclosure .disc-body {
+      margin-top: 6px;
+      white-space: pre-wrap;
+      font-family: "SF Mono", Menlo, monospace;
+      font-size: 11.5px;
+      line-height: 1.5;
+      max-height: 220px;
+      overflow-y: auto;
+    }
+
+    .tools-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 10px;
+    }
+    .tool-pill {
+      font-size: 11.5px;
+      color: var(--muted);
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 2px 10px;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .tool-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: #34c759;
+    }
+    .tool-dot.running { background: #ff9f0a; }
+    .tool-dot.failed { background: #ff3b30; }
+
+    .md-body > :first-child { margin-top: 0; }
+    .md-body > :last-child { margin-bottom: 0; }
+    .md-body h1, .md-body h2, .md-body h3, .md-body h4 {
+      line-height: 1.35;
+      margin: 1.15em 0 0.45em;
+      letter-spacing: -0.015em;
+    }
+    .md-body h1 { font-size: 1.42em; }
+    .md-body h2 { font-size: 1.24em; }
+    .md-body h3 { font-size: 1.08em; }
+    .md-body p { margin: 0.65em 0; }
+    .md-body ul, .md-body ol { padding-left: 1.55em; margin: 0.55em 0; }
+    .md-body li { margin: 0.25em 0; }
+    .md-body a { color: var(--accent); text-decoration: none; }
+    .md-body a:hover { text-decoration: underline; }
+    .md-body blockquote {
+      margin: 0.8em 0;
+      padding: 8px 14px;
+      border-left: 3px solid var(--accent);
+      background: var(--quote-bg);
+      border-radius: 0 8px 8px 0;
+      color: var(--muted);
+    }
+    .md-body code {
+      font-family: "SF Mono", Menlo, monospace;
+      font-size: 0.87em;
+      background: var(--code-bg);
+      padding: 2px 5px;
+      border-radius: 5px;
+    }
+    .md-body pre {
+      position: relative;
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+      overflow-x: auto;
+      line-height: 1.5;
+    }
+    .md-body pre code {
+      background: none;
+      padding: 0;
+      font-size: 0.85em;
+    }
+    .md-body table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 0.9em 0;
+      font-size: 0.92em;
+      display: block;
+      overflow-x: auto;
+    }
+    .md-body th, .md-body td {
+      border: 1px solid var(--border);
+      padding: 7px 11px;
+      text-align: left;
+    }
+    .md-body th {
+      background: var(--code-bg);
+      font-weight: 600;
+    }
+    .md-body img, .msg-images img {
+      max-width: 100%;
+      max-height: 460px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      margin: 6px 0;
+      cursor: zoom-in;
+      display: block;
+    }
+    .msg-images {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 8px;
+    }
+    .msg-images img { max-height: 200px; }
+
+    .katex-display {
+      overflow-x: auto;
+      overflow-y: hidden;
+      padding: 6px 2px;
+      margin: 0.85em 0;
+    }
+    .mermaid {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+      overflow-x: auto;
+      text-align: center;
+    }
+
+    .typing-dots {
+      display: inline-flex;
+      gap: 5px;
+      padding: 6px 2px;
+    }
+    .typing-dots span {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--muted);
+      animation: pulse 1.2s infinite ease-in-out;
+    }
+    .typing-dots span:nth-child(2) { animation-delay: 0.2s; }
+    .typing-dots span:nth-child(3) { animation-delay: 0.4s; }
+    @keyframes pulse {
+      0%, 80%, 100% { opacity: 0.25; transform: scale(0.85); }
+      40% { opacity: 0.95; transform: scale(1.05); }
+    }
+
+    #lightbox {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.78);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 999;
+      padding: 28px;
+      cursor: zoom-out;
+    }
+    #lightbox.open { display: flex; }
+    #lightbox img {
+      max-width: 94vw;
+      max-height: 92vh;
+      border-radius: 12px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+    }
+  </style>
+</head>
+<body>
+  <div id="root">
+    <div class="empty-state">
+      <h2>Antigrav</h2>
+      <p>极速轻量 · 原生渲染 Markdown、数学公式与图表</p>
+    </div>
+  </div>
+  <div id="lightbox"><img id="lightboxImg" alt="preview" /></div>
+
+  <script>
+    const root = document.getElementById("root");
+    const lightbox = document.getElementById("lightbox");
+    const lightboxImg = document.getElementById("lightboxImg");
+
+    lightbox.addEventListener("click", () => lightbox.classList.remove("open"));
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") lightbox.classList.remove("open");
+    });
+
+    function postNative(payload) {
+      if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.antigrav) {
+        window.webkit.messageHandlers.antigrav.postMessage(payload);
+      }
+    }
+
+    function escapeHtml(s) {
+      return String(s || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;");
+    }
+
+    function resolveImageSrc(raw) {
+      if (!raw) return "";
+      if (raw.startsWith("data:") || raw.startsWith("http://") || raw.startsWith("https://")) {
+        return raw;
+      }
+      return `antigravlocal://image?path=${encodeURIComponent(raw)}`;
+    }
+
+    function rewriteLocalImages(md) {
+      return (md || "").replace(
+        /!\[([^\]]*)\]\(((?:file:\/\/)?\/[^)\s]+)\)/g,
+        (_, alt, p) => `![${alt}](antigravlocal://image?path=${encodeURIComponent(p)})`
+      );
+    }
+
+    function renderMarkdown(rawMd) {
+      let md = rewriteLocalImages(rawMd || "");
+
+      const codeBlocks = [];
+      md = md.replace(/```[\s\S]*?```/g, (m) => `@@CODEBLOCK_${codeBlocks.push(m) - 1}@@`);
+      const inlineCodes = [];
+      md = md.replace(/`[^`\n]+`/g, (m) => `@@INLINECODE_${inlineCodes.push(m) - 1}@@`);
+
+      const mathBlocks = [];
+      const stash = (tex, displayMode) => `@@MATH_${mathBlocks.push({ tex: tex.trim(), displayMode }) - 1}@@`;
+      md = md.replace(/\$\$([\s\S]+?)\$\$/g, (_, t) => stash(t, true));
+      md = md.replace(/\\\[([\s\S]+?)\\\]/g, (_, t) => stash(t, true));
+      md = md.replace(/\\\(([\s\S]+?)\\\)/g, (_, t) => stash(t, false));
+      md = md.replace(/(?<!\\)\$(?!\s)([^\n$]+?)(?<!\s)\$/g, (_, t) => stash(t, false));
+
+      md = md.replace(/@@INLINECODE_(\d+)@@/g, (_, i) => inlineCodes[Number(i)]);
+      md = md.replace(/@@CODEBLOCK_(\d+)@@/g, (_, i) => codeBlocks[Number(i)]);
+
+      let html = window.marked
+        ? marked.parse(md, { gfm: true, breaks: true })
+        : `<pre>${escapeHtml(md)}</pre>`;
+
+      html = html.replace(/@@MATH_(\d+)@@/g, (_, i) => {
+        const item = mathBlocks[Number(i)];
+        if (!item) return "";
+        if (window.katex) {
+          try {
+            return katex.renderToString(item.tex, {
+              displayMode: item.displayMode,
+              throwOnError: false,
+              strict: false,
+            });
+          } catch {}
+        }
+        return `<code>${escapeHtml(item.tex)}</code>`;
+      });
+
+      return html;
+    }
+
+    function isNearBottom() {
+      return window.innerHeight + window.scrollY >= document.body.scrollHeight - 140;
+    }
+
+    let lastMsgCount = 0;
+
+    window.renderState = async function (state) {
+      const stick = isNearBottom() || (state.messages || []).length !== lastMsgCount;
+      lastMsgCount = (state.messages || []).length;
+
+      document.documentElement.dataset.theme = state.theme || "system";
+      document.documentElement.style.setProperty("--font-size", (state.fontSize || 15) + "px");
+
+      const isDark =
+        state.theme === "dark" ||
+        (state.theme === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+      if (window.mermaid) {
+        mermaid.initialize({
+          startOnLoad: false,
+          theme: isDark ? "dark" : "default",
+          securityLevel: "loose",
+        });
+      }
+
+      const msgs = state.messages || [];
+      if (!msgs.length) {
+        root.innerHTML = `
+          <div class="empty-state">
+            <h2>Antigrav</h2>
+            <p>极速轻量 · 原生渲染 Markdown、LaTeX 公式、Mermaid 图表与本地图片</p>
+          </div>`;
+        return;
+      }
+
+      root.innerHTML = "";
+      msgs.forEach((m, idx) => {
+        const el = document.createElement("div");
+        el.className = `msg ${m.role}`;
+
+        const bubble = document.createElement("div");
+        bubble.className = "bubble";
+
+        if (m.role === "assistant") {
+          const hdr = document.createElement("div");
+          hdr.className = "msg-header";
+          hdr.innerHTML = `<span>Antigravity</span>`;
+          if (m.markdown) {
+            const btn = document.createElement("button");
+            btn.className = "copy-pill";
+            btn.textContent = "复制 Markdown";
+            btn.addEventListener("click", () => {
+              postNative({ action: "copy", text: m.markdown });
+              btn.textContent = "已复制";
+              setTimeout(() => (btn.textContent = "复制 Markdown"), 1200);
+            });
+            hdr.appendChild(btn);
+          }
+          bubble.appendChild(hdr);
+
+          if (m.thinking && m.thinking.trim()) {
+            const det = document.createElement("details");
+            det.className = "disclosure";
+            det.innerHTML = `<summary>思考过程（点击展开）</summary><div class="disc-body">${escapeHtml(m.thinking)}</div>`;
+            bubble.appendChild(det);
+          }
+
+          if (m.tools && m.tools.length) {
+            const row = document.createElement("div");
+            row.className = "tools-row";
+            for (const t of m.tools) {
+              const pill = document.createElement("span");
+              pill.className = "tool-pill";
+              const dotCls = t.status === "completed" || t.status === "done"
+                ? ""
+                : (t.status === "failed" || t.status === "error" ? "failed" : "running");
+              pill.innerHTML = `<span class="tool-dot ${dotCls}"></span>${escapeHtml(t.title)}`;
+              row.appendChild(pill);
+            }
+            bubble.appendChild(row);
+          }
+        }
+
+        const body = document.createElement("div");
+        body.className = "md-body";
+        if (m.markdown && m.markdown.trim()) {
+          body.innerHTML = renderMarkdown(m.markdown);
+          body.querySelectorAll("pre > code.language-mermaid").forEach((codeEl) => {
+            const div = document.createElement("div");
+            div.className = "mermaid";
+            div.textContent = codeEl.textContent || "";
+            codeEl.parentElement.replaceWith(div);
+          });
+          body.querySelectorAll("img").forEach((img) => {
+            img.addEventListener("click", () => {
+              lightboxImg.src = img.src;
+              lightbox.classList.add("open");
+            });
+          });
+        } else if (m.role === "assistant" && state.isGenerating && idx === msgs.length - 1) {
+          body.innerHTML = `<div class="typing-dots"><span></span><span></span><span></span></div>`;
+        }
+        bubble.appendChild(body);
+
+        if (m.images && m.images.length) {
+          const wrap = document.createElement("div");
+          wrap.className = "msg-images";
+          for (const raw of m.images) {
+            const img = document.createElement("img");
+            img.src = resolveImageSrc(raw);
+            img.alt = "image";
+            img.addEventListener("click", () => {
+              lightboxImg.src = img.src;
+              lightbox.classList.add("open");
+            });
+            wrap.appendChild(img);
+          }
+          bubble.appendChild(wrap);
+        }
+
+        el.appendChild(bubble);
+        root.appendChild(el);
+      });
+
+      if (window.mermaid && !state.isGenerating) {
+        try {
+          await mermaid.run({ querySelector: ".mermaid" });
+        } catch {}
+      }
+
+      if (stick) {
+        window.scrollTo({ top: document.body.scrollHeight, behavior: "auto" });
+      }
+    };
+  </script>
+</body>
+</html>

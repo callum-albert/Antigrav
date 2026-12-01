@@ -1,0 +1,654 @@
+import Foundation
+
+enum ACPEvent {
+    case initialized(agentName: String, agentVersion: String)
+    case sessionReady(
+        sessionId: String,
+        configOptions: [ConfigOption],
+        modes: [ModeInfo],
+        currentMode: String?,
+        isLoad: Bool
+    )
+    case sessionsListed([SessionSummary])
+    case userMessageChunk(sessionId: String, text: String, images: [String])
+    case agentMessageChunk(sessionId: String, text: String)
+    case agentThoughtChunk(sessionId: String, text: String)
+    case toolCall(sessionId: String, tool: ToolActivity)
+    case toolCallUpdate(sessionId: String, callId: String, title: String?, status: String?, output: String?)
+    case configUpdated([ConfigOption])
+    case currentModeUpdated(String)
+    case sessionTitleUpdated(sessionId: String, title: String)
+    case usageUpdated(used: Int, size: Int)
+    case promptFinished(stopReason: String)
+    case permissionRequested(PendingPermission)
+    case error(String)
+    case disconnected(String)
+}
+
+final class ACPClient {
+    private enum PendingKind {
+        case initialize
+        case newSession
+        case loadSession(String)
+        case listSessions
+        case prompt
+        case setConfigOption
+        case setMode
+    }
+
+    private let ioQueue = DispatchQueue(label: "com.antigrav.acp.io")
+    private let writeQueue = DispatchQueue(label: "com.antigrav.acp.write")
+
+    private var process: Process?
+    private var stdinPipe: Pipe?
+    private var stdoutPipe: Pipe?
+    private var stderrPipe: Pipe?
+    private var stdinHandle: FileHandle?
+    private var nextId: Int = 1
+    private var pending: [Int: PendingKind] = [:]
+    private var stderrTail: [String] = []
+
+    var onEvent: ((ACPEvent) -> Void)?
+
+    static func resolveAgyPath() -> String? {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let candidates = [
+            "\(home)/.local/bin/agy",
+            "/opt/homebrew/bin/agy",
+            "/usr/local/bin/agy",
+            "/usr/bin/agy",
+        ]
+        for path in candidates where FileManager.default.isExecutableFile(atPath: path) {
+            return path
+        }
+        return nil
+    }
+
+    func start(cwd: String) {
+        stop()
+
+        guard let agyPath = Self.resolveAgyPath() else {
+            emit(.disconnected("未找到 agy 可执行文件（已检查 ~/.local/bin/agy 等路径）"))
+            return
+        }
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: agyPath)
+        proc.arguments = ["acp"]
+        if FileManager.default.fileExists(atPath: cwd) {
+            proc.currentDirectoryURL = URL(fileURLWithPath: cwd)
+        }
+
+        var env = ProcessInfo.processInfo.environment
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let extraPath = "\(home)/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+        env["PATH"] = extraPath + ":" + (env["PATH"] ?? "")
+        proc.environment = env
+
+        let stdinPipe = Pipe()
+        let stdoutPipe = Pipe()
+        let stderrPipe = Pipe()
+        proc.standardInput = stdinPipe
+        proc.standardOutput = stdoutPipe
+        proc.standardError = stderrPipe
+
+        self.process = proc
+        self.stdinPipe = stdinPipe
+        self.stdoutPipe = stdoutPipe
+        self.stderrPipe = stderrPipe
+        self.stdinHandle = stdinPipe.fileHandleForWriting
+        self.stderrTail = []
+
+        do {
+            try proc.run()
+        } catch {
+            emit(.disconnected("启动 agy acp 失败：\(error.localizedDescription)"))
+            return
+        }
+
+        // Read stderr for diagnostics
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let handle = stderrPipe.fileHandleForReading
+            var buf = Data()
+            while true {
+                let chunk = handle.availableData
+                if chunk.isEmpty { break }
+                buf.append(chunk)
+                while let nl = buf.firstIndex(of: 0x0A) {
+                    let lineData = buf.subdata(in: buf.startIndex..<nl)
+                    buf.removeSubrange(buf.startIndex...nl)
+                    if let line = String(data: lineData, encoding: .utf8), !line.isEmpty {
+                        self?.ioQueue.async {
+                            guard let self else { return }
+                            if self.stderrTail.count >= 15 { self.stderrTail.removeFirst() }
+                            self.stderrTail.append(line)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Read stdout JSON-RPC lines
+        ioQueue.async { [weak self] in
+            let handle = stdoutPipe.fileHandleForReading
+            var buffer = Data()
+            while true {
+                let chunk = handle.availableData
+                if chunk.isEmpty { break }
+                buffer.append(chunk)
+                while let nl = buffer.firstIndex(of: 0x0A) {
+                    let lineData = buffer.subdata(in: buffer.startIndex..<nl)
+                    buffer.removeSubrange(buffer.startIndex...nl)
+                    guard let self else { return }
+                    self.handleLine(lineData)
+                }
+            }
+            guard let self else { return }
+            let tail = self.stderrTail.suffix(3).joined(separator: " | ")
+            let msg = tail.isEmpty ? "agy acp 进程已退出" : "agy acp 进程已退出：\(tail)"
+            self.emit(.disconnected(msg))
+        }
+
+        // Send initialize handshake
+        sendRequest(
+            method: "initialize",
+            params: [
+                "protocolVersion": 1,
+                "clientCapabilities": [
+                    "fs": [
+                        "readTextFile": true,
+                        "writeTextFile": true,
+                    ],
+                    "terminal": false,
+                ],
+                "clientInfo": [
+                    "name": "Antigrav",
+                    "version": UpdateManager.currentVersion,
+                ],
+            ],
+            kind: .initialize
+        )
+    }
+
+    func stop() {
+        if let proc = process, proc.isRunning {
+            proc.terminate()
+        }
+        process = nil
+        try? stdinHandle?.close()
+        stdinHandle = nil
+        stdinPipe = nil
+        stdoutPipe = nil
+        stderrPipe = nil
+        ioQueue.async { [weak self] in
+            self?.pending.removeAll()
+        }
+    }
+
+    func newSession(cwd: String) {
+        sendRequest(
+            method: "session/new",
+            params: ["cwd": cwd, "mcpServers": []],
+            kind: .newSession
+        )
+    }
+
+    func loadSession(sessionId: String, cwd: String) {
+        sendRequest(
+            method: "session/load",
+            params: ["sessionId": sessionId, "cwd": cwd, "mcpServers": []],
+            kind: .loadSession(sessionId)
+        )
+    }
+
+    func listSessions(cwd: String?) {
+        var params: [String: Any] = [:]
+        if let cwd, !cwd.isEmpty {
+            params["cwd"] = cwd
+        }
+        sendRequest(method: "session/list", params: params, kind: .listSessions)
+    }
+
+    func sendPrompt(sessionId: String, text: String, images: [AttachedImage]) {
+        var blocks: [[String: Any]] = []
+        for img in images {
+            blocks.append([
+                "type": "image",
+                "mimeType": img.mimeType,
+                "data": img.base64,
+            ])
+        }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty || blocks.isEmpty {
+            blocks.append(["type": "text", "text": text])
+        }
+        sendRequest(
+            method: "session/prompt",
+            params: ["sessionId": sessionId, "prompt": blocks],
+            kind: .prompt
+        )
+    }
+
+    func cancelPrompt(sessionId: String) {
+        sendNotification(method: "session/cancel", params: ["sessionId": sessionId])
+    }
+
+    func setConfigOption(sessionId: String, configId: String, value: String) {
+        sendRequest(
+            method: "session/set_config_option",
+            params: ["sessionId": sessionId, "configId": configId, "value": value],
+            kind: .setConfigOption
+        )
+    }
+
+    func setMode(sessionId: String, modeId: String) {
+        sendRequest(
+            method: "session/set_mode",
+            params: ["sessionId": sessionId, "modeId": modeId],
+            kind: .setMode
+        )
+    }
+
+    func answerPermission(rpcId: Any, optionId: String?) {
+        let outcome: [String: Any]
+        if let optionId {
+            outcome = ["outcome": "selected", "optionId": optionId]
+        } else {
+            outcome = ["outcome": "cancelled"]
+        }
+        sendRaw([
+            "jsonrpc": "2.0",
+            "id": rpcId,
+            "result": ["outcome": outcome],
+        ])
+    }
+
+    // MARK: - Transport
+
+    private func sendRequest(method: String, params: [String: Any], kind: PendingKind) {
+        ioQueue.async { [weak self] in
+            guard let self else { return }
+            let id = self.nextId
+            self.nextId += 1
+            self.pending[id] = kind
+            self.sendRaw([
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": method,
+                "params": params,
+            ])
+        }
+    }
+
+    private func sendNotification(method: String, params: [String: Any]) {
+        sendRaw([
+            "jsonrpc": "2.0",
+            "method": method,
+            "params": params,
+        ])
+    }
+
+    private func sendRaw(_ obj: [String: Any]) {
+        writeQueue.async { [weak self] in
+            guard let handle = self?.stdinHandle else { return }
+            guard var data = try? JSONSerialization.data(withJSONObject: obj) else { return }
+            data.append(0x0A)
+            do {
+                try handle.write(contentsOf: data)
+            } catch {
+                self?.emit(.error("写入 ACP 管道失败：\(error.localizedDescription)"))
+            }
+        }
+    }
+
+    private func emit(_ event: ACPEvent) {
+        DispatchQueue.main.async { [weak self] in
+            self?.onEvent?(event)
+        }
+    }
+
+    // MARK: - Incoming Parsing
+
+    private func handleLine(_ data: Data) {
+        guard !data.isEmpty,
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return }
+
+        let method = obj["method"] as? String
+        let id = obj["id"]
+
+        if let method, id == nil {
+            if method == "session/update",
+               let params = obj["params"] as? [String: Any] {
+                handleSessionUpdate(params)
+            }
+            return
+        }
+
+        if let method, let reqId = id {
+            let params = obj["params"] as? [String: Any] ?? [:]
+            handleServerRequest(method: method, rpcId: reqId, params: params)
+            return
+        }
+
+        if method == nil, let numId = id as? Int {
+            guard let kind = pending.removeValue(forKey: numId) else { return }
+            if let err = obj["error"] as? [String: Any] {
+                let msg = (err["message"] as? String) ?? "未知 RPC 错误"
+                emit(.error(msg))
+                if case .prompt = kind {
+                    emit(.promptFinished(stopReason: "error"))
+                }
+                return
+            }
+            let result = obj["result"] as? [String: Any] ?? [:]
+            handleResponse(kind: kind, result: result)
+        }
+    }
+
+    private func handleResponse(kind: PendingKind, result: [String: Any]) {
+        switch kind {
+        case .initialize:
+            let info = result["agentInfo"] as? [String: Any] ?? [:]
+            let name = (info["name"] as? String) ?? "Antigravity"
+            let version = (info["version"] as? String) ?? ""
+            emit(.initialized(agentName: name, agentVersion: version))
+
+        case .newSession:
+            let sid = (result["sessionId"] as? String) ?? ""
+            emitSessionReady(sessionId: sid, result: result, isLoad: false)
+
+        case .loadSession(let sid):
+            emitSessionReady(sessionId: sid, result: result, isLoad: true)
+
+        case .listSessions:
+            let arr = result["sessions"] as? [[String: Any]] ?? []
+            let iso = ISO8601DateFormatter()
+            iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            let isoBasic = ISO8601DateFormatter()
+
+            let summaries: [SessionSummary] = arr.compactMap { s in
+                guard let sid = (s["sessionId"] as? String) ?? (s["id"] as? String) else {
+                    return nil
+                }
+                let rawCwd = (s["cwd"] as? String)
+                    ?? (s["workspace"] as? String)
+                    ?? (s["directory"] as? String)
+                    ?? ""
+                let cwd = decodeCwd(rawCwd)
+                let title = (s["title"] as? String) ?? (s["name"] as? String) ?? ""
+                var date: Date?
+                for key in ["updatedAt", "updated_at", "lastModified", "createdAt", "created_at"] {
+                    if let ts = s[key] as? String {
+                        date = iso.date(from: ts) ?? isoBasic.date(from: ts)
+                        if date != nil { break }
+                    } else if let num = s[key] as? Double {
+                        date = Date(timeIntervalSince1970: num > 1e12 ? num / 1000.0 : num)
+                        break
+                    }
+                }
+                return SessionSummary(id: sid, cwd: cwd, title: title, updatedAt: date)
+            }
+            emit(.sessionsListed(summaries))
+
+        case .prompt:
+            let reason = (result["stopReason"] as? String) ?? "end_turn"
+            emit(.promptFinished(stopReason: reason))
+
+        case .setConfigOption:
+            let opts = parseConfigOptions(result["configOptions"])
+            if !opts.isEmpty {
+                emit(.configUpdated(opts))
+            }
+
+        case .setMode:
+            break
+        }
+    }
+
+    private func emitSessionReady(sessionId: String, result: [String: Any], isLoad: Bool) {
+        let configOptions = parseConfigOptions(result["configOptions"])
+        let modesDict = result["modes"] as? [String: Any] ?? [:]
+        let rawModes = modesDict["availableModes"] as? [[String: Any]] ?? []
+        let modes: [ModeInfo] = rawModes.compactMap { m in
+            guard let id = m["id"] as? String else { return nil }
+            return ModeInfo(
+                id: id,
+                name: (m["name"] as? String) ?? id,
+                description: (m["description"] as? String) ?? ""
+            )
+        }
+        let currentMode = (modesDict["currentModeId"] as? String)
+            ?? configOptions.first(where: { $0.id == "mode" || $0.category == "mode" })?.currentValue
+
+        emit(.sessionReady(
+            sessionId: sessionId,
+            configOptions: configOptions,
+            modes: modes,
+            currentMode: currentMode,
+            isLoad: isLoad
+        ))
+    }
+
+    private func handleSessionUpdate(_ params: [String: Any]) {
+        let sid = (params["sessionId"] as? String) ?? ""
+        guard let u = params["update"] as? [String: Any],
+              let kind = u["sessionUpdate"] as? String
+        else { return }
+
+        switch kind {
+        case "user_message_chunk":
+            let content = u["content"]
+            let images = extractImages(content)
+            let text = extractText(content)
+            emit(.userMessageChunk(sessionId: sid, text: text, images: images))
+
+        case "agent_message_chunk":
+            let text = extractText(u["content"])
+            if !text.isEmpty {
+                emit(.agentMessageChunk(sessionId: sid, text: text))
+            }
+
+        case "agent_thought_chunk":
+            let text = extractText(u["content"])
+            if !text.isEmpty {
+                emit(.agentThoughtChunk(sessionId: sid, text: text))
+            }
+
+        case "tool_call":
+            let callId = (u["toolCallId"] as? String) ?? UUID().uuidString
+            let title = (u["title"] as? String) ?? (u["name"] as? String) ?? "工具调用"
+            let tKind = (u["kind"] as? String) ?? "other"
+            let status = (u["status"] as? String) ?? "in_progress"
+            let out = extractToolOutput(u)
+            emit(.toolCall(
+                sessionId: sid,
+                tool: ToolActivity(id: callId, title: title, kind: tKind, status: status, output: out)
+            ))
+
+        case "tool_call_update":
+            let callId = (u["toolCallId"] as? String) ?? ""
+            guard !callId.isEmpty else { return }
+            emit(.toolCallUpdate(
+                sessionId: sid,
+                callId: callId,
+                title: u["title"] as? String,
+                status: u["status"] as? String,
+                output: extractToolOutput(u)
+            ))
+
+        case "config_option_update":
+            let opts = parseConfigOptions(u["configOptions"])
+            emit(.configUpdated(opts))
+
+        case "current_mode_update":
+            if let m = u["currentModeId"] as? String {
+                emit(.currentModeUpdated(m))
+            }
+
+        case "session_info_update":
+            if let t = u["title"] as? String, !t.isEmpty {
+                emit(.sessionTitleUpdated(sessionId: sid, title: t))
+            }
+
+        case "usage_update":
+            let used = (u["used"] as? Int) ?? 0
+            let size = (u["size"] as? Int) ?? 0
+            emit(.usageUpdated(used: used, size: size))
+
+        default:
+            break
+        }
+    }
+
+    private func handleServerRequest(method: String, rpcId: Any, params: [String: Any]) {
+        switch method {
+        case "session/request_permission":
+            let sid = (params["sessionId"] as? String) ?? ""
+            let tc = params["toolCall"] as? [String: Any] ?? [:]
+            let callId = (tc["toolCallId"] as? String) ?? ""
+            let title = (tc["title"] as? String) ?? (tc["name"] as? String) ?? "工具权限确认"
+            let kind = (tc["kind"] as? String) ?? "other"
+            var inputPreview = ""
+            if let raw = tc["rawInput"],
+               let data = try? JSONSerialization.data(withJSONObject: raw, options: [.prettyPrinted]),
+               let str = String(data: data, encoding: .utf8) {
+                inputPreview = String(str.prefix(400))
+            }
+            let rawOpts = params["options"] as? [[String: Any]] ?? []
+            let options: [PermissionOption] = rawOpts.compactMap { o in
+                guard let oid = o["optionId"] as? String else { return nil }
+                return PermissionOption(
+                    optionId: oid,
+                    name: (o["name"] as? String) ?? oid,
+                    kind: (o["kind"] as? String) ?? ""
+                )
+            }
+            let req = PendingPermission(
+                rpcId: rpcId,
+                sessionId: sid,
+                toolCallId: callId,
+                title: title,
+                kind: kind,
+                inputPreview: inputPreview,
+                options: options
+            )
+            emit(.permissionRequested(req))
+
+        case "fs/read_text_file":
+            let path = (params["path"] as? String) ?? ""
+            if let content = try? String(contentsOfFile: path, encoding: .utf8) {
+                sendRaw(["jsonrpc": "2.0", "id": rpcId, "result": ["content": content]])
+            } else {
+                sendRaw([
+                    "jsonrpc": "2.0",
+                    "id": rpcId,
+                    "error": ["code": -32000, "message": "Unable to read file: \(path)"],
+                ])
+            }
+
+        case "fs/write_text_file":
+            let path = (params["path"] as? String) ?? ""
+            let content = (params["content"] as? String) ?? ""
+            do {
+                let url = URL(fileURLWithPath: path)
+                try FileManager.default.createDirectory(
+                    at: url.deletingLastPathComponent(),
+                    withIntermediateDirectories: true
+                )
+                try content.write(to: url, atomically: true, encoding: .utf8)
+                sendRaw(["jsonrpc": "2.0", "id": rpcId, "result": [:]])
+            } catch {
+                sendRaw([
+                    "jsonrpc": "2.0",
+                    "id": rpcId,
+                    "error": ["code": -32000, "message": error.localizedDescription],
+                ])
+            }
+
+        default:
+            sendRaw([
+                "jsonrpc": "2.0",
+                "id": rpcId,
+                "error": ["code": -32601, "message": "Method not implemented: \(method)"],
+            ])
+        }
+    }
+
+    // MARK: - Helpers
+
+    private func parseConfigOptions(_ val: Any?) -> [ConfigOption] {
+        guard let arr = val as? [[String: Any]] else { return [] }
+        return arr.compactMap { c in
+            guard let id = c["id"] as? String else { return nil }
+            let name = (c["name"] as? String) ?? id
+            let category = (c["category"] as? String) ?? ""
+            let current = (c["currentValue"] as? String) ?? ""
+            let rawOpts = c["options"] as? [[String: Any]] ?? []
+            let choices: [ConfigChoice] = rawOpts.compactMap { o in
+                guard let v = o["value"] as? String else { return nil }
+                return ConfigChoice(
+                    value: v,
+                    name: (o["name"] as? String) ?? v,
+                    description: (o["description"] as? String) ?? ""
+                )
+            }
+            return ConfigOption(
+                id: id,
+                name: name,
+                category: category,
+                currentValue: current,
+                options: choices
+            )
+        }
+    }
+
+    private func extractText(_ content: Any?) -> String {
+        if let s = content as? String { return s }
+        if let dict = content as? [String: Any] {
+            if let text = dict["text"] as? String { return text }
+        }
+        if let arr = content as? [[String: Any]] {
+            return arr.compactMap { $0["text"] as? String }.joined()
+        }
+        return ""
+    }
+
+    private func extractImages(_ content: Any?) -> [String] {
+        var urls: [String] = []
+        func inspect(_ item: [String: Any]) {
+            if (item["type"] as? String) == "image",
+               let b64 = item["data"] as? String, !b64.isEmpty {
+                let mime = (item["mimeType"] as? String) ?? "image/png"
+                urls.append("data:\(mime);base64,\(b64)")
+            }
+        }
+        if let dict = content as? [String: Any] {
+            inspect(dict)
+        } else if let arr = content as? [[String: Any]] {
+            arr.forEach(inspect)
+        }
+        return urls
+    }
+
+    private func extractToolOutput(_ u: [String: Any]) -> String {
+        if let content = u["content"] as? [[String: Any]] {
+            let parts = content.compactMap { item -> String? in
+                if let inner = item["content"] as? [String: Any] {
+                    return inner["text"] as? String
+                }
+                return item["text"] as? String
+            }
+            if !parts.isEmpty { return parts.joined(separator: "\n") }
+        }
+        if let rawOut = u["rawOutput"] as? String { return rawOut }
+        return ""
+    }
+
+    private func decodeCwd(_ raw: String) -> String {
+        if raw.hasPrefix("file://"), let url = URL(string: raw) {
+            return url.path
+        }
+        return raw
+    }
+}
