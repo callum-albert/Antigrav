@@ -36,7 +36,8 @@ final class ACPClient {
         case setMode
     }
 
-    private let ioQueue = DispatchQueue(label: "com.antigrav.acp.io")
+    private let stateQueue = DispatchQueue(label: "com.antigrav.acp.state")
+    private let readQueue = DispatchQueue(label: "com.antigrav.acp.read")
     private let writeQueue = DispatchQueue(label: "com.antigrav.acp.write")
 
     private var process: Process?
@@ -45,6 +46,7 @@ final class ACPClient {
     private var stderrPipe: Pipe?
     private var stdinHandle: FileHandle?
     private var nextId: Int = 1
+    private var generation: Int = 0
     private var pending: [Int: PendingKind] = [:]
     private var stderrTail: [String] = []
 
@@ -97,7 +99,12 @@ final class ACPClient {
         self.stdoutPipe = stdoutPipe
         self.stderrPipe = stderrPipe
         self.stdinHandle = stdinPipe.fileHandleForWriting
-        self.stderrTail = []
+        self.generation += 1
+        let currentGen = self.generation
+        self.stateQueue.async { [weak self] in
+            self?.stderrTail = []
+            self?.pending.removeAll()
+        }
 
         do {
             try proc.run()
@@ -118,7 +125,7 @@ final class ACPClient {
                     let lineData = buf.subdata(in: buf.startIndex..<nl)
                     buf.removeSubrange(buf.startIndex...nl)
                     if let line = String(data: lineData, encoding: .utf8), !line.isEmpty {
-                        self?.ioQueue.async {
+                        self?.stateQueue.async {
                             guard let self else { return }
                             if self.stderrTail.count >= 15 { self.stderrTail.removeFirst() }
                             self.stderrTail.append(line)
@@ -128,8 +135,8 @@ final class ACPClient {
             }
         }
 
-        // Read stdout JSON-RPC lines
-        ioQueue.async { [weak self] in
+        // Read stdout JSON-RPC lines on dedicated readQueue (NEVER blocks stateQueue!)
+        readQueue.async { [weak self] in
             let handle = stdoutPipe.fileHandleForReading
             var buffer = Data()
             while true {
@@ -140,13 +147,19 @@ final class ACPClient {
                     let lineData = buffer.subdata(in: buffer.startIndex..<nl)
                     buffer.removeSubrange(buffer.startIndex...nl)
                     guard let self else { return }
-                    self.handleLine(lineData)
+                    self.stateQueue.async {
+                        guard self.generation == currentGen else { return }
+                        self.handleLine(lineData)
+                    }
                 }
             }
             guard let self else { return }
-            let tail = self.stderrTail.suffix(3).joined(separator: " | ")
-            let msg = tail.isEmpty ? "agy acp 进程已退出" : "agy acp 进程已退出：\(tail)"
-            self.emit(.disconnected(msg))
+            self.stateQueue.async {
+                guard self.generation == currentGen else { return }
+                let tail = self.stderrTail.suffix(3).joined(separator: " | ")
+                let msg = tail.isEmpty ? "agy acp 进程已退出" : "agy acp 进程已退出：\(tail)"
+                self.emit(.disconnected(msg))
+            }
         }
 
         // Send initialize handshake
@@ -171,6 +184,7 @@ final class ACPClient {
     }
 
     func stop() {
+        generation += 1
         if let proc = process, proc.isRunning {
             proc.terminate()
         }
@@ -180,7 +194,7 @@ final class ACPClient {
         stdinPipe = nil
         stdoutPipe = nil
         stderrPipe = nil
-        ioQueue.async { [weak self] in
+        stateQueue.async { [weak self] in
             self?.pending.removeAll()
         }
     }
@@ -266,7 +280,7 @@ final class ACPClient {
     // MARK: - Transport
 
     private func sendRequest(method: String, params: [String: Any], kind: PendingKind) {
-        ioQueue.async { [weak self] in
+        stateQueue.async { [weak self] in
             guard let self else { return }
             let id = self.nextId
             self.nextId += 1
@@ -380,11 +394,17 @@ final class ACPClient {
                 var date: Date?
                 for key in ["updatedAt", "updated_at", "lastModified", "createdAt", "created_at"] {
                     if let ts = s[key] as? String {
-                        date = iso.date(from: ts) ?? isoBasic.date(from: ts)
-                        if date != nil { break }
+                        let parsed = iso.date(from: ts) ?? isoBasic.date(from: ts)
+                        if let parsed, parsed.timeIntervalSince1970 > 946684800 {
+                            date = parsed
+                            break
+                        }
                     } else if let num = s[key] as? Double {
-                        date = Date(timeIntervalSince1970: num > 1e12 ? num / 1000.0 : num)
-                        break
+                        let secs = num > 1e12 ? num / 1000.0 : num
+                        if secs > 946684800 {
+                            date = Date(timeIntervalSince1970: secs)
+                            break
+                        }
                     }
                 }
                 return SessionSummary(id: sid, cwd: cwd, title: title, updatedAt: date)

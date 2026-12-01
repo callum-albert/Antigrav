@@ -19,7 +19,7 @@ final class AppViewModel: ObservableObject {
     @Published var errorBanner: String?
 
     @Published var sessions: [SessionSummary] = []
-    @Published var sessionScope: SessionScope = .currentWorkspace {
+    @Published var sessionScope: SessionScope = .all {
         didSet { refreshSessions() }
     }
     @Published var searchQuery: String = ""
