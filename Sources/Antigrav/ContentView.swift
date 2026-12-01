@@ -4,6 +4,7 @@ import SwiftUI
 extension View {
     @ViewBuilder
     func liquidGlassSurface(cornerRadius: CGFloat = 20) -> some View {
+        #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
             self.glassEffect(.regular, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         } else {
@@ -14,10 +15,19 @@ extension View {
                         .strokeBorder(Color.primary.opacity(0.10), lineWidth: 1)
                 )
         }
+        #else
+        self
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.10), lineWidth: 1)
+            )
+        #endif
     }
 
     @ViewBuilder
     func liquidGlassCapsule() -> some View {
+        #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
             self.glassEffect(.regular, in: Capsule())
         } else {
@@ -25,6 +35,11 @@ extension View {
                 .background(.regularMaterial, in: Capsule())
                 .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
         }
+        #else
+        self
+            .background(.regularMaterial, in: Capsule())
+            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
+        #endif
     }
 }
 

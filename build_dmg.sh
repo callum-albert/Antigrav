@@ -167,7 +167,7 @@ mkdir -p "$DMG_STAGING"
 cp -R "$APP_BUNDLE" "$DMG_STAGING/"
 ln -s /Applications "$DMG_STAGING/Applications"
 hdiutil create -volname "$APP_NAME" -srcfolder "$DMG_STAGING" -ov -format UDZO "$DMG_PATH"
-rm -rf "$DMG_STAGING"
+rm -rf "$DMG_STAGING" "$APP_BUNDLE"
 
 ls -lh "$DMG_PATH"
 echo "✅ Done! DMG ready at: $DMG_PATH"
