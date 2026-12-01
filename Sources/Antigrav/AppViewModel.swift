@@ -23,6 +23,9 @@ final class AppViewModel: ObservableObject {
     @Published var searchQuery: String = ""
     @Published var collapsedWorkspaces: Set<String> = []
     @Published var sidebarVisible: Bool = true
+    @Published var sidebarWidth: CGFloat {
+        didSet { UserDefaults.standard.set(Double(sidebarWidth), forKey: "antigrav.sidebarWidth") }
+    }
 
     @Published var activeSessionId: String?
     @Published var activeSessionTitle: String = "新对话"
@@ -92,6 +95,9 @@ final class AppViewModel: ObservableObject {
 
         let savedFont = UserDefaults.standard.integer(forKey: "antigrav.fontSize")
         self.fontSize = (12...24).contains(savedFont) ? savedFont : 15
+
+        let savedSidebarW = UserDefaults.standard.double(forKey: "antigrav.sidebarWidth")
+        self.sidebarWidth = (200...440).contains(savedSidebarW) ? CGFloat(savedSidebarW) : 260
 
         if let savedTitles = UserDefaults.standard.dictionary(forKey: "antigrav.customTitles") as? [String: String] {
             self.customTitles = savedTitles

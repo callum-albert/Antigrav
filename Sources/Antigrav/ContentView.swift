@@ -48,6 +48,15 @@ struct ContentView: View {
     @ObservedObject var vm: AppViewModel
     @ObservedObject var updater: UpdateManager
     @Environment(\.colorScheme) private var systemColorScheme
+    @StateObject private var dividerState = SidebarDividerState()
+
+    private let minSidebarWidth: CGFloat = 200
+    private let maxSidebarWidth: CGFloat = 440
+    private let defaultSidebarWidth: CGFloat = 260
+
+    private var clampedSidebarWidth: CGFloat {
+        min(max(vm.sidebarWidth, minSidebarWidth), maxSidebarWidth)
+    }
 
     private var effectiveTheme: ReadingTheme {
         if vm.readingTheme == .system {
@@ -57,25 +66,43 @@ struct ContentView: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
-            if vm.sidebarVisible {
-                sidebarView
-                    .frame(width: 266)
-                    .transition(.move(edge: .leading).combined(with: .opacity))
+        ZStack(alignment: .topLeading) {
+            HStack(spacing: 0) {
+                if vm.sidebarVisible {
+                    sidebarView
+                        .frame(width: clampedSidebarWidth)
+                        .ignoresSafeArea(.container, edges: .top)
+                        .transition(.move(edge: .leading).combined(with: .opacity))
+
+                    sidebarResizeDivider
+                        .ignoresSafeArea(.container, edges: .top)
+                }
+
+                detailView
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(effectiveTheme == .dark ? 0.12 : 0.08), lineWidth: 1)
+                    )
+                    .shadow(color: .black.opacity(effectiveTheme == .dark ? 0.28 : 0.06), radius: 10, y: 2)
+                    .padding(.top, vm.sidebarVisible ? 8 : 34)
+                    .padding(.trailing, 8)
+                    .padding(.bottom, 8)
+                    .padding(.leading, vm.sidebarVisible ? 0 : 8)
+                    .ignoresSafeArea(.container, edges: .top)
             }
 
-            detailView
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(Color.primary.opacity(effectiveTheme == .dark ? 0.12 : 0.08), lineWidth: 1)
-                )
-                .shadow(color: .black.opacity(effectiveTheme == .dark ? 0.28 : 0.06), radius: 10, y: 2)
-                .padding(.top, vm.sidebarVisible ? 8 : 34)
-                .padding(.trailing, 8)
-                .padding(.bottom, 8)
-                .padding(.leading, vm.sidebarVisible ? 0 : 8)
+            if !vm.sidebarVisible {
+                SidebarToolbarIconButton(
+                    systemName: "sidebar.left",
+                    helpText: "显示侧边栏 (⌘S)"
+                ) {
+                    vm.toggleSidebar()
+                }
+                .padding(.leading, 78)
+                .padding(.top, 5)
                 .ignoresSafeArea(.container, edges: .top)
+            }
         }
         .background(windowShellBackground.ignoresSafeArea(.all))
         .preferredColorScheme(vm.preferredColorScheme)
@@ -146,66 +173,97 @@ struct ContentView: View {
 
     // MARK: - Sidebar
 
+    private var sidebarResizeDivider: some View {
+        ZStack {
+            Color.clear
+            Capsule()
+                .fill(
+                    dividerState.dragStartWidth != nil
+                        ? Color.accentColor.opacity(0.55)
+                        : (dividerState.isHovered ? Color.primary.opacity(0.20) : Color.clear)
+                )
+                .frame(width: 2.5)
+                .padding(.vertical, 16)
+                .animation(.easeInOut(duration: 0.14), value: dividerState.isHovered)
+                .animation(.easeInOut(duration: 0.14), value: dividerState.dragStartWidth != nil)
+        }
+        .frame(width: 8)
+        .contentShape(Rectangle())
+        .background(ResizeCursorOverlay())
+        .onHover { hovering in
+            dividerState.isHovered = hovering
+        }
+        .gesture(
+            DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                .onChanged { value in
+                    if dividerState.dragStartWidth == nil {
+                        dividerState.dragStartWidth = clampedSidebarWidth
+                    }
+                    let proposed = (dividerState.dragStartWidth ?? clampedSidebarWidth) + value.translation.width
+                    vm.sidebarWidth = min(max(proposed, minSidebarWidth), maxSidebarWidth)
+                }
+                .onEnded { _ in
+                    dividerState.dragStartWidth = nil
+                }
+        )
+        .onTapGesture(count: 2) {
+            withAnimation(.easeInOut(duration: 0.18)) {
+                vm.sidebarWidth = defaultSidebarWidth
+            }
+        }
+        .help("拖拽调整侧边栏宽度，双击重置")
+    }
+
     private var sidebarView: some View {
         VStack(spacing: 0) {
-            // Top bar aligned with traffic lights
-            HStack {
-                Spacer()
-                Button {
-                    vm.toggleSidebar()
-                } label: {
-                    Image(systemName: "sidebar.left")
-                        .font(.system(size: 13.5))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 26, height: 24)
-                }
-                .buttonStyle(.plain)
-                .help("隐藏侧边栏 (⌘S)")
-            }
-            .padding(.horizontal, 12)
-            .padding(.top, 8)
-            .padding(.bottom, 6)
-
-            // Compact Search Bar + Open Folder icon
-            HStack(spacing: 6) {
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                    TextField("搜索对话…", text: $vm.searchQuery)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 12.5))
-                    if !vm.searchQuery.isEmpty {
-                        Button {
-                            vm.searchQuery = ""
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 6)
-                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-
-                Button {
+            // Native titlebar-aligned toolbar row (same horizontal axis as macOS traffic lights)
+            HStack(spacing: 4) {
+                Spacer(minLength: 74)
+                SidebarToolbarIconButton(
+                    systemName: "folder.badge.plus",
+                    helpText: "打开工作区目录 (⌘O)"
+                ) {
                     vm.chooseWorkspace()
-                } label: {
-                    Image(systemName: "folder.badge.plus")
-                        .font(.system(size: 13.5))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 28, height: 28)
-                        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
-                .buttonStyle(.plain)
-                .help("打开工作区目录 (⌘O)")
+                SidebarToolbarIconButton(
+                    systemName: "sidebar.left",
+                    helpText: "隐藏侧边栏 (⌘S)"
+                ) {
+                    vm.toggleSidebar()
+                }
             }
-            .padding(.horizontal, 12)
+            .frame(height: 36)
+            .padding(.leading, 12)
+            .padding(.trailing, 4)
+
+            // Full-width clean search bar
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                TextField("搜索对话…", text: $vm.searchQuery)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12.5))
+                if !vm.searchQuery.isEmpty {
+                    Button {
+                        vm.searchQuery = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
+            .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .padding(.leading, 12)
+            .padding(.trailing, 4)
+            .padding(.top, 2)
             .padding(.bottom, 10)
 
-            // Workspace-grouped sessions (custom fixed header so chevron & '+' never jump on hover)
+            // Workspace-grouped sessions (fixed-position chevron & '+' with clean hover states)
             if vm.groupedSessions.isEmpty {
                 VStack(spacing: 8) {
                     Spacer()
@@ -220,50 +278,18 @@ struct ContentView: View {
                 .frame(maxWidth: .infinity)
             } else {
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 10) {
+                    LazyVStack(alignment: .leading, spacing: 6) {
                         ForEach(vm.groupedSessions) { group in
                             let isCollapsed = vm.collapsedWorkspaces.contains(group.cwd)
                             VStack(alignment: .leading, spacing: 2) {
-                                // Fixed-layout workspace header
-                                HStack(spacing: 6) {
-                                    Button {
-                                        vm.toggleWorkspaceGroup(group.cwd)
-                                    } label: {
-                                        HStack(spacing: 6) {
-                                            Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
-                                                .font(.system(size: 10, weight: .semibold))
-                                                .foregroundStyle(.secondary)
-                                                .frame(width: 12, alignment: .center)
-                                            Image(systemName: group.containsActive ? "folder.fill" : "folder")
-                                                .font(.system(size: 14))
-                                                .foregroundStyle(group.containsActive ? Color.accentColor : Color.secondary)
-                                            Text(group.folderName)
-                                                .font(.system(size: 12.5, weight: .semibold))
-                                                .foregroundStyle(group.containsActive ? Color.primary : Color.primary.opacity(0.8))
-                                                .lineLimit(1)
-                                            Text("\(group.sessions.count)")
-                                                .font(.system(size: 10.5))
-                                                .foregroundStyle(.tertiary)
-                                            Spacer(minLength: 4)
-                                        }
-                                        .contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.plain)
-
-                                    Button {
-                                        vm.createNewSessionInWorkspace(group.cwd)
-                                    } label: {
-                                        Image(systemName: "plus")
-                                            .font(.system(size: 12, weight: .semibold))
-                                            .foregroundStyle(.secondary)
-                                            .frame(width: 22, height: 22)
-                                            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                    }
-                                    .buttonStyle(.plain)
-                                    .help("在 \(group.folderName) 中新建对话")
-                                }
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 4)
+                                WorkspaceGroupHeader(
+                                    folderName: group.folderName,
+                                    count: group.sessions.count,
+                                    containsActive: group.containsActive,
+                                    isCollapsed: isCollapsed,
+                                    onToggle: { vm.toggleWorkspaceGroup(group.cwd) },
+                                    onNewSession: { vm.createNewSessionInWorkspace(group.cwd) }
+                                )
 
                                 if !isCollapsed {
                                     ForEach(group.sessions) { item in
@@ -305,7 +331,8 @@ struct ContentView: View {
                             }
                         }
                     }
-                    .padding(.horizontal, 10)
+                    .padding(.leading, 10)
+                    .padding(.trailing, 4)
                     .padding(.bottom, 10)
                 }
             }
@@ -331,7 +358,8 @@ struct ContentView: View {
                     .controlSize(.mini)
                 }
             }
-            .padding(.horizontal, 14)
+            .padding(.leading, 14)
+            .padding(.trailing, 8)
             .padding(.vertical, 9)
         }
     }
@@ -384,18 +412,6 @@ struct ContentView: View {
         VStack(spacing: 0) {
             // Ultra-clean minimalist title header (top-right completely empty)
             HStack(spacing: 8) {
-                if !vm.sidebarVisible {
-                    Button {
-                        vm.toggleSidebar()
-                    } label: {
-                        Image(systemName: "sidebar.left")
-                            .font(.system(size: 13.5))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 24, height: 22)
-                    }
-                    .buttonStyle(.plain)
-                    .help("显示侧边栏 (⌘S)")
-                }
                 Text(vm.activeSessionTitle)
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(.primary.opacity(0.88))
@@ -1148,5 +1164,122 @@ struct ContentView: View {
         .padding(.horizontal, 9)
         .padding(.vertical, 4)
         .background(Color.primary.opacity(0.06), in: Capsule())
+    }
+}
+
+private final class SidebarDividerState: ObservableObject {
+    @Published var dragStartWidth: CGFloat? = nil
+    @Published var isHovered: Bool = false
+}
+
+private final class HoverState: ObservableObject {
+    @Published var isHovered: Bool = false
+}
+
+private final class WorkspaceHeaderHoverState: ObservableObject {
+    @Published var isRowHovered: Bool = false
+    @Published var isPlusHovered: Bool = false
+}
+
+private struct SidebarToolbarIconButton: View {
+    let systemName: String
+    let helpText: String
+    let action: () -> Void
+    @StateObject private var hover = HoverState()
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 13.5, weight: .regular))
+                .foregroundStyle(hover.isHovered ? Color.primary : Color.secondary)
+                .frame(width: 28, height: 26)
+                .background(
+                    hover.isHovered ? Color.primary.opacity(0.075) : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                )
+        }
+        .buttonStyle(.plain)
+        .onHover { hover.isHovered = $0 }
+        .help(helpText)
+    }
+}
+
+private struct WorkspaceGroupHeader: View {
+    let folderName: String
+    let count: Int
+    let containsActive: Bool
+    let isCollapsed: Bool
+    let onToggle: () -> Void
+    let onNewSession: () -> Void
+
+    @StateObject private var hover = WorkspaceHeaderHoverState()
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Button(action: onToggle) {
+                HStack(spacing: 6) {
+                    Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 12, alignment: .center)
+                    Image(systemName: containsActive ? "folder.fill" : "folder")
+                        .font(.system(size: 13.5))
+                        .foregroundStyle(containsActive ? Color.accentColor : Color.secondary)
+                    Text(folderName)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(containsActive ? Color.primary : Color.primary.opacity(0.84))
+                        .lineLimit(1)
+                    Text("\(count)")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.tertiary)
+                    Spacer(minLength: 4)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Button(action: onNewSession) {
+                Image(systemName: "plus")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(
+                        hover.isPlusHovered
+                            ? Color.primary
+                            : Color.secondary.opacity(hover.isRowHovered ? 0.9 : 0.48)
+                    )
+                    .frame(width: 22, height: 22)
+                    .background(
+                        hover.isPlusHovered ? Color.primary.opacity(0.09) : Color.clear,
+                        in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    )
+            }
+            .buttonStyle(.plain)
+            .onHover { hover.isPlusHovered = $0 }
+            .help("在 \(folderName) 中新建对话")
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 4)
+        .background(
+            hover.isRowHovered ? Color.primary.opacity(0.04) : Color.clear,
+            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+        )
+        .onHover { hover.isRowHovered = $0 }
+    }
+}
+
+private struct ResizeCursorOverlay: NSViewRepresentable {
+    func makeNSView(context: Context) -> ResizeCursorNSView {
+        ResizeCursorNSView()
+    }
+
+    func updateNSView(_ nsView: ResizeCursorNSView, context: Context) {}
+
+    final class ResizeCursorNSView: NSView {
+        override func resetCursorRects() {
+            addCursorRect(bounds, cursor: .resizeLeftRight)
+        }
+
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            nil
+        }
     }
 }
