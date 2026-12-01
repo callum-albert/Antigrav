@@ -61,17 +61,19 @@ final class UpdateManager: ObservableObject {
             state = .checking
         }
 
-        let urlStr = "https://api.github.com/repos/\(Self.repoOwner)/\(Self.repoName)/releases/latest"
-        guard let url = URL(string: urlStr) else { return }
+        // Use github.com/releases/latest redirect (HEAD) instead of api.github.com
+        // to completely avoid unauthenticated 60/hr IP rate limits (HTTP 403 on shared VPN/proxy IPs).
+        let latestPageStr = "https://github.com/\(Self.repoOwner)/\(Self.repoName)/releases/latest"
+        guard let url = URL(string: latestPageStr) else { return }
 
         var req = URLRequest(url: url)
-        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        req.httpMethod = "HEAD"
         req.setValue("Antigrav/\(Self.currentVersion)", forHTTPHeaderField: "User-Agent")
         req.timeoutInterval = 12
 
         do {
-            let (data, resp) = try await URLSession.shared.data(for: req)
-            guard let http = resp as? HTTPURLResponse else {
+            let (_, resp) = try await URLSession.shared.data(for: req)
+            guard let http = resp as? HTTPURLResponse, let finalURL = resp.url else {
                 if manual { state = .failed("无法获取服务器响应") }
                 return
             }
@@ -80,40 +82,29 @@ final class UpdateManager: ObservableObject {
                 return
             }
             guard (200...299).contains(http.statusCode) else {
-                if manual { state = .failed("GitHub API 返回 HTTP \(http.statusCode)") }
+                if manual { state = .failed("检查更新失败（HTTP \(http.statusCode)）") }
                 return
             }
 
-            guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let tag = obj["tag_name"] as? String,
-                  let htmlStr = obj["html_url"] as? String,
-                  let htmlURL = URL(string: htmlStr)
-            else {
-                if manual { state = .failed("解析发布信息失败") }
+            // Redirected URL format: https://github.com/<owner>/<repo>/releases/tag/v0.1.4
+            let pathComps = finalURL.pathComponents
+            guard let tagIdx = pathComps.firstIndex(of: "tag"), tagIdx + 1 < pathComps.count else {
+                if manual { state = .upToDate(Self.currentVersion) }
                 return
             }
 
+            let tag = pathComps[tagIdx + 1]
             let latestVer = Self.normalizeVersion(tag)
-            let notes = (obj["body"] as? String) ?? ""
-            var dmgURL: URL?
-            if let assets = obj["assets"] as? [[String: Any]] {
-                for a in assets {
-                    let name = ((a["name"] as? String) ?? "").lowercased()
-                    if name.hasSuffix(".dmg"),
-                       let dl = a["browser_download_url"] as? String,
-                       let u = URL(string: dl) {
-                        dmgURL = u
-                        break
-                    }
-                }
-            }
+            let dmgURL = URL(
+                string: "https://github.com/\(Self.repoOwner)/\(Self.repoName)/releases/download/\(tag)/Antigrav.dmg"
+            )
 
             if Self.isNewer(latestVer, than: Self.currentVersion) {
                 let info = ReleaseInfo(
                     tagName: tag,
                     version: latestVer,
-                    notes: notes,
-                    htmlURL: htmlURL,
+                    notes: "",
+                    htmlURL: finalURL,
                     dmgURL: dmgURL
                 )
                 state = .available(info)
