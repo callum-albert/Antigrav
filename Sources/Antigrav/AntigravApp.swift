@@ -50,6 +50,12 @@ struct AntigravApp: App {
                 }
                 Toggle("启动时自动检查更新", isOn: $updater.autoCheckEnabled)
             }
+            CommandGroup(after: .sidebar) {
+                Button("切换侧边栏") {
+                    vm.toggleSidebar()
+                }
+                .keyboardShortcut("s", modifiers: .control)
+            }
         }
     }
 }

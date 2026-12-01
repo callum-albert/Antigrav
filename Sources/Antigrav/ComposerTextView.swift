@@ -4,9 +4,13 @@ import SwiftUI
 final class SmartComposerNSTextView: NSTextView {
     var onSubmit: (() -> Void)?
     var onPasteImage: (() -> Bool)?
+    var onDropImageURLs: (([URL]) -> Bool)?
+
+    private static let imageExtensions: Set<String> = [
+        "png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "heif", "tif", "tiff",
+    ]
 
     override func keyDown(with event: NSEvent) {
-        // Enter (36) or Numpad Enter (76) without Shift/Option/Control/Command, and not in IME composition
         let isReturn = event.keyCode == 36 || event.keyCode == 76
         let mods = event.modifierFlags.intersection([.shift, .command, .option, .control])
         if isReturn && mods.isEmpty && !hasMarkedText() {
@@ -22,6 +26,38 @@ final class SmartComposerNSTextView: NSTextView {
         }
         super.paste(sender)
     }
+
+    private func extractDraggedImageURLs(_ sender: NSDraggingInfo) -> [URL] {
+        let pb = sender.draggingPasteboard
+        guard let urls = pb.readObjects(forClasses: [NSURL.self], options: [
+            .urlReadingFileURLsOnly: true
+        ]) as? [URL] else {
+            return []
+        }
+        return urls.filter { Self.imageExtensions.contains($0.pathExtension.lowercased()) }
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if !extractDraggedImageURLs(sender).isEmpty {
+            return .copy
+        }
+        return super.draggingEntered(sender)
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if !extractDraggedImageURLs(sender).isEmpty {
+            return .copy
+        }
+        return super.draggingUpdated(sender)
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let imgURLs = extractDraggedImageURLs(sender)
+        if !imgURLs.isEmpty, let onDropImageURLs, onDropImageURLs(imgURLs) {
+            return true
+        }
+        return super.performDragOperation(sender)
+    }
 }
 
 struct ComposerTextView: NSViewRepresentable {
@@ -29,6 +65,7 @@ struct ComposerTextView: NSViewRepresentable {
     var placeholder: String
     var onSubmit: () -> Void
     var onPasteImage: () -> Bool
+    var onDropImageURLs: ([URL]) -> Bool
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -55,9 +92,11 @@ struct ComposerTextView: NSViewRepresentable {
         tv.isHorizontallyResizable = false
         tv.autoresizingMask = [.width]
         tv.textContainer?.widthTracksTextView = true
+        tv.registerForDraggedTypes([.fileURL, .tiff, .png])
         tv.delegate = context.coordinator
         tv.onSubmit = onSubmit
         tv.onPasteImage = onPasteImage
+        tv.onDropImageURLs = onDropImageURLs
 
         scroll.documentView = tv
         context.coordinator.textView = tv
@@ -68,6 +107,7 @@ struct ComposerTextView: NSViewRepresentable {
         guard let tv = scrollView.documentView as? SmartComposerNSTextView else { return }
         tv.onSubmit = onSubmit
         tv.onPasteImage = onPasteImage
+        tv.onDropImageURLs = onDropImageURLs
         if tv.string != text && !tv.hasMarkedText() {
             tv.string = text
         }

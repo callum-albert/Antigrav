@@ -54,6 +54,7 @@ struct ContentView: View {
         } detail: {
             detailView
         }
+        .preferredColorScheme(vm.preferredColorScheme)
         .navigationTitle(vm.activeSessionTitle)
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
@@ -276,60 +277,62 @@ struct ContentView: View {
         .padding(.vertical, 2)
     }
 
-    // MARK: - Detail Canvas + Floating Liquid Glass Composer
+    // MARK: - Detail Canvas + Non-Overlapping Liquid Glass Composer
 
     private var detailView: some View {
-        ZStack(alignment: .bottom) {
-            // Subtle theme background behind transparent WKWebView
-            backgroundLayer
+        VStack(spacing: 0) {
+            ZStack(alignment: .top) {
+                ChatWebView(
+                    messages: vm.messages,
+                    renderTick: vm.renderTick,
+                    isGenerating: vm.isGenerating,
+                    theme: vm.readingTheme,
+                    fontSize: vm.fontSize
+                )
 
-            ChatWebView(
-                messages: vm.messages,
-                renderTick: vm.renderTick,
-                isGenerating: vm.isGenerating,
-                theme: vm.readingTheme,
-                fontSize: vm.fontSize
-            )
-
-            // Floating top banners (update + error)
-            VStack(spacing: 8) {
-                updateBanner
-                if let err = vm.errorBanner {
-                    HStack(spacing: 8) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.orange)
-                        Text(err)
-                            .font(.system(size: 12.5))
-                            .lineLimit(2)
-                        Spacer()
-                        Button {
-                            vm.errorBanner = nil
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 11, weight: .semibold))
+                // Floating top banners (update + error)
+                VStack(spacing: 8) {
+                    updateBanner
+                    if let err = vm.errorBanner {
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange)
+                            Text(err)
+                                .font(.system(size: 12.5))
+                                .lineLimit(2)
+                            Spacer()
+                            Button {
+                                vm.errorBanner = nil
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 11, weight: .semibold))
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                        .liquidGlassSurface(cornerRadius: 14)
+                        .padding(.horizontal, 24)
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 9)
-                    .liquidGlassSurface(cornerRadius: 14)
-                    .padding(.horizontal, 24)
                 }
-                Spacer()
+                .padding(.top, 10)
             }
-            .padding(.top, 12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            // Bottom floating stack: Permission card + Liquid Glass Composer
+            // Bottom composer sits cleanly BELOW ChatWebView (never covers messages)
             VStack(spacing: 10) {
                 if let perm = vm.pendingPermission {
                     permissionCard(perm)
                 }
                 composerCard
             }
-            .frame(maxWidth: 820)
-            .padding(.horizontal, 22)
-            .padding(.bottom, 16)
+            .frame(maxWidth: 1080)
+            .padding(.horizontal, 24)
+            .padding(.top, 8)
+            .padding(.bottom, 14)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(backgroundLayer)
     }
 
     @ViewBuilder
@@ -487,11 +490,13 @@ struct ContentView: View {
     private var backgroundLayer: some View {
         switch vm.readingTheme {
         case .system:
-            Color(nsColor: .windowBackgroundColor).ignoresSafeArea()
-        case .warm:
-            Color(red: 0.973, green: 0.957, blue: 0.910).ignoresSafeArea()
+            Color(nsColor: .windowBackgroundColor)
+        case .light:
+            Color(red: 0.985, green: 0.986, blue: 0.990)
         case .dark:
-            Color(red: 0.086, green: 0.090, blue: 0.106).ignoresSafeArea()
+            Color(red: 0.094, green: 0.098, blue: 0.114)
+        case .warm:
+            Color(red: 0.965, green: 0.941, blue: 0.863)
         }
     }
 
@@ -574,7 +579,7 @@ struct ContentView: View {
             // Text input area
             ZStack(alignment: .topLeading) {
                 if vm.draftText.isEmpty {
-                    Text("输入问题（Enter 发送 · Shift+Enter 换行 · ⌘V 直接粘贴论文截图）…")
+                    Text("输入问题（Enter 发送 · Shift+Enter 换行 · ⌘V 或拖拽图片）…")
                         .font(.system(size: 14))
                         .foregroundStyle(.tertiary)
                         .padding(.top, 7)
@@ -585,7 +590,8 @@ struct ContentView: View {
                     text: $vm.draftText,
                     placeholder: "",
                     onSubmit: { vm.sendMessage() },
-                    onPasteImage: { vm.pasteImageFromClipboard() }
+                    onPasteImage: { vm.pasteImageFromClipboard() },
+                    onDropImageURLs: { urls in vm.attachImages(from: urls) }
                 )
                 .frame(minHeight: 34, maxHeight: 112)
             }
@@ -705,9 +711,24 @@ struct ContentView: View {
             }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 11)
-        .liquidGlassSurface(cornerRadius: 22)
-        .shadow(color: .black.opacity(0.10), radius: 16, y: 6)
+        .padding(.vertical, 10)
+        .liquidGlassSurface(cornerRadius: 20)
+        .shadow(color: .black.opacity(0.08), radius: 12, y: 4)
+        .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+            var handled = false
+            for provider in providers {
+                if provider.canLoadObject(ofClass: URL.self) {
+                    handled = true
+                    _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                        guard let url else { return }
+                        Task { @MainActor in
+                            vm.attachImage(from: url)
+                        }
+                    }
+                }
+            }
+            return handled
+        }
     }
 
     private func controlPill(icon: String, text: String) -> some View {

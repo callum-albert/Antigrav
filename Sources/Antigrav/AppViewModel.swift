@@ -79,6 +79,20 @@ final class AppViewModel: ObservableObject {
         URL(fileURLWithPath: workspacePath).lastPathComponent
     }
 
+    var preferredColorScheme: ColorScheme? {
+        switch readingTheme {
+        case .system: return nil
+        case .light, .warm: return .light
+        case .dark: return .dark
+        }
+    }
+
+    func toggleSidebar() {
+        withAnimation(.easeInOut(duration: 0.2)) {
+            columnVisibility = (columnVisibility == .detailOnly) ? .all : .detailOnly
+        }
+    }
+
     var modelOption: ConfigOption? {
         configOptions.first(where: { $0.id == "model" || $0.category == "model" })
     }
@@ -261,9 +275,18 @@ final class AppViewModel: ObservableObject {
     }
 
     @discardableResult
-    private func attachImage(from url: URL) -> Bool {
+    func attachImages(from urls: [URL]) -> Bool {
+        var added = false
+        for url in urls where url.isFileURL {
+            if attachImage(from: url) { added = true }
+        }
+        return added
+    }
+
+    @discardableResult
+    func attachImage(from url: URL) -> Bool {
         let ext = url.pathExtension.lowercased()
-        let mimeMap = [
+        let directMimeMap = [
             "png": "image/png",
             "jpg": "image/jpeg",
             "jpeg": "image/jpeg",
@@ -271,9 +294,21 @@ final class AppViewModel: ObservableObject {
             "gif": "image/gif",
             "bmp": "image/bmp",
         ]
-        guard let mime = mimeMap[ext], let data = try? Data(contentsOf: url) else { return false }
-        attachedImages.append(AttachedImage(mimeType: mime, data: data))
-        return true
+        if let mime = directMimeMap[ext], let data = try? Data(contentsOf: url) {
+            attachedImages.append(AttachedImage(mimeType: mime, data: data))
+            return true
+        }
+        // Convert HEIC / TIFF / other NSImage-readable screenshots to PNG
+        let convertibleExts: Set<String> = ["heic", "heif", "tif", "tiff", "icns"]
+        if convertibleExts.contains(ext),
+           let img = NSImage(contentsOf: url),
+           let tiff = img.tiffRepresentation,
+           let rep = NSBitmapImageRep(data: tiff),
+           let png = rep.representation(using: .png, properties: [:]) {
+            attachedImages.append(AttachedImage(mimeType: "image/png", data: png))
+            return true
+        }
+        return false
     }
 
     func removeAttachedImage(_ id: UUID) {
