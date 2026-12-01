@@ -158,9 +158,15 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-echo "✍️ Ad-hoc signing ${APP_BUNDLE}..."
+SIGN_IDENTITY="${CODESIGN_IDENTITY:-Antigrav Local Dev}"
 xattr -cr "$APP_BUNDLE"
-codesign --force --deep --sign - "$APP_BUNDLE"
+if security find-identity -v -p codesigning | grep -q "\"${SIGN_IDENTITY}\""; then
+  echo "✍️ Signing ${APP_BUNDLE} with certificate \"${SIGN_IDENTITY}\"..."
+  codesign --force --deep --sign "$SIGN_IDENTITY" "$APP_BUNDLE"
+else
+  echo "✍️ Certificate \"${SIGN_IDENTITY}\" not found, falling back to ad-hoc signing..."
+  codesign --force --deep --sign - "$APP_BUNDLE"
+fi
 
 echo "💿 Creating ${DMG_PATH}..."
 mkdir -p "$DMG_STAGING"
