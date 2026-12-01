@@ -15,6 +15,7 @@ enum UpdateState: Equatable {
     case upToDate(String)
     case available(ReleaseInfo)
     case downloading(ReleaseInfo)
+    case readyToRestart(stagedAppURL: URL, workDir: URL, info: ReleaseInfo)
     case downloaded(URL, ReleaseInfo)
     case failed(String)
 }
@@ -126,7 +127,7 @@ final class UpdateManager: ObservableObject {
         }
     }
 
-    func downloadAndOpen(_ info: ReleaseInfo) async {
+    func downloadAndInstall(_ info: ReleaseInfo) async {
         guard let dmgURL = info.dmgURL else {
             NSWorkspace.shared.open(info.htmlURL)
             return
@@ -142,6 +143,54 @@ final class UpdateManager: ObservableObject {
                 return
             }
 
+            let targetAppPath = Bundle.main.bundlePath
+            let canSelfReplace = targetAppPath.hasSuffix(".app")
+                && !targetAppPath.hasPrefix("/Volumes/")
+                && FileManager.default.isWritableFile(atPath: (targetAppPath as NSString).deletingLastPathComponent)
+
+            if canSelfReplace {
+                let workDir = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("antigrav_update_\(UUID().uuidString)")
+                let dmgLocal = workDir.appendingPathComponent("Antigrav.dmg")
+                let mountDir = workDir.appendingPathComponent("mnt")
+                let stagedApp = workDir.appendingPathComponent("Antigrav.app")
+
+                try FileManager.default.createDirectory(at: mountDir, withIntermediateDirectories: true)
+                try FileManager.default.moveItem(at: tmpURL, to: dmgLocal)
+
+                let extracted = try await Task.detached(priority: .userInitiated) { () -> Bool in
+                    let attach = Process()
+                    attach.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
+                    attach.arguments = [
+                        "attach", dmgLocal.path,
+                        "-nobrowse", "-quiet",
+                        "-mountpoint", mountDir.path,
+                    ]
+                    try attach.run()
+                    attach.waitUntilExit()
+                    guard attach.terminationStatus == 0 else { return false }
+
+                    defer {
+                        let detach = Process()
+                        detach.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
+                        detach.arguments = ["detach", mountDir.path, "-quiet", "-force"]
+                        try? detach.run()
+                        detach.waitUntilExit()
+                    }
+
+                    let srcApp = mountDir.appendingPathComponent("Antigrav.app")
+                    guard FileManager.default.fileExists(atPath: srcApp.path) else { return false }
+                    try FileManager.default.copyItem(at: srcApp, to: stagedApp)
+                    return true
+                }.value
+
+                if extracted {
+                    state = .readyToRestart(stagedAppURL: stagedApp, workDir: workDir, info: info)
+                    return
+                }
+            }
+
+            // Fallback: save DMG to Downloads and open it
             let downloadsDir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
                 ?? FileManager.default.temporaryDirectory
             let dstURL = downloadsDir.appendingPathComponent("Antigrav-\(info.tagName).dmg")
@@ -151,7 +200,34 @@ final class UpdateManager: ObservableObject {
             state = .downloaded(dstURL, info)
             NSWorkspace.shared.open(dstURL)
         } catch {
-            state = .failed("下载失败：\(error.localizedDescription)")
+            state = .failed("更新失败：\(error.localizedDescription)")
+        }
+    }
+
+    func applyUpdateAndRestart(stagedAppURL: URL, workDir: URL) {
+        let targetApp = Bundle.main.bundlePath
+        let pid = ProcessInfo.processInfo.processIdentifier
+        let script = """
+        OLD_PID="$1"
+        STAGED_APP="$2"
+        TARGET_APP="$3"
+        WORK_DIR="$4"
+        while kill -0 "$OLD_PID" 2>/dev/null; do sleep 0.2; done
+        rm -rf "$TARGET_APP"
+        mv "$STAGED_APP" "$TARGET_APP"
+        xattr -cr "$TARGET_APP" 2>/dev/null || true
+        open "$TARGET_APP"
+        rm -rf "$WORK_DIR"
+        """
+
+        let helper = Process()
+        helper.executableURL = URL(fileURLWithPath: "/bin/sh")
+        helper.arguments = ["-c", script, "_", "\(pid)", stagedAppURL.path, targetApp, workDir.path]
+        do {
+            try helper.run()
+            NSApp.terminate(nil)
+        } catch {
+            state = .failed("重启更新失败：\(error.localizedDescription)")
         }
     }
 

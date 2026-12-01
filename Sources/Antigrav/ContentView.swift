@@ -376,7 +376,7 @@ struct ContentView: View {
                 Spacer()
                 Button("立即下载更新") {
                     Task { @MainActor in
-                        await updater.downloadAndOpen(info)
+                        await updater.downloadAndInstall(info)
                     }
                 }
                 .buttonStyle(.borderedProminent)
@@ -397,9 +397,34 @@ struct ContentView: View {
         case .downloading(let info):
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text("正在下载 Antigrav \(info.tagName)…")
+                Text("正在下载并准备 Antigrav \(info.tagName)…")
                     .font(.system(size: 12.5))
                 Spacer()
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .liquidGlassSurface(cornerRadius: 14)
+            .padding(.horizontal, 24)
+
+        case .readyToRestart(let stagedAppURL, let workDir, let info):
+            HStack(spacing: 10) {
+                Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                    .foregroundStyle(.green)
+                Text("Antigrav \(info.tagName) 已准备就绪，重启即可完成更新")
+                    .font(.system(size: 12.5, weight: .medium))
+                Spacer()
+                Button("立即重启更新") {
+                    updater.applyUpdateAndRestart(stagedAppURL: stagedAppURL, workDir: workDir)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                Button {
+                    updater.state = .idle
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .semibold))
+                }
+                .buttonStyle(.plain)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 9)
