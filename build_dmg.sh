@@ -5,9 +5,12 @@ ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
 DIST_DIR="$ROOT_DIR/dist"
 APP_NAME="Antigrav"
 VERSION="${VERSION:-0.1.0}"
-APP_BUNDLE="$DIST_DIR/${APP_NAME}.app"
+STAGE_DIR="$(mktemp -d /tmp/antigrav-pkg.XXXXXX)"
+trap 'rm -rf "$STAGE_DIR"' EXIT
+APP_BUNDLE="$STAGE_DIR/${APP_NAME}.app"
 DMG_PATH="$DIST_DIR/${APP_NAME}.dmg"
-DMG_STAGING="$DIST_DIR/dmg_staging"
+DMG_STAGING="$STAGE_DIR/dmg_staging"
+mkdir -p "$DIST_DIR"
 
 echo "🔨 Building ${APP_NAME} v${VERSION} (release)..."
 swift build --package-path "$ROOT_DIR" -c release
@@ -29,7 +32,7 @@ if [ -d "$RES_BUNDLE" ]; then
 fi
 
 # Generate native macOS squircle app icon (.icns)
-ICONSET_DIR="$DIST_DIR/AppIcon.iconset"
+ICONSET_DIR="$STAGE_DIR/AppIcon.iconset"
 rm -rf "$ICONSET_DIR"
 mkdir -p "$ICONSET_DIR"
 swift - "$ICONSET_DIR" <<'SWIFT'
