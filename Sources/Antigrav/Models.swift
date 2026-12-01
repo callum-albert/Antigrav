@@ -96,6 +96,24 @@ struct AttachedFile: Identifiable, Hashable {
     var path: String { url.path }
 }
 
+struct QueuedMessage: Identifiable {
+    let id = UUID()
+    let text: String
+    let images: [AttachedImage]
+    let files: [AttachedFile]
+
+    var preview: String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            let first = trimmed.components(separatedBy: .newlines).first ?? trimmed
+            return first.count > 48 ? String(first.prefix(48)) + "…" : first
+        }
+        if !images.isEmpty { return "[图片 ×\(images.count)]" }
+        if !files.isEmpty { return "[文件 ×\(files.count)]" }
+        return ""
+    }
+}
+
 struct WorkspaceSessionGroup: Identifiable {
     var id: String { cwd }
     let cwd: String

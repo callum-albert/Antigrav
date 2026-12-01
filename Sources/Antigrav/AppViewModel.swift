@@ -51,6 +51,7 @@ final class AppViewModel: ObservableObject {
     }
     @Published var attachedImages: [AttachedImage] = []
     @Published var attachedFiles: [AttachedFile] = []
+    @Published var queuedMessages: [QueuedMessage] = []
     @Published var previewImage: NSImage?
     @Published var pendingPermission: PendingPermission?
     @Published var columnVisibility: NavigationSplitViewVisibility = .all
@@ -512,6 +513,50 @@ final class AppViewModel: ObservableObject {
         attachedImages = []
         attachedFiles = []
 
+        // Default agy CLI behavior: if AI is still generating, queue the message until the turn finishes
+        if isGenerating {
+            queuedMessages.append(QueuedMessage(text: text, images: imgs, files: files))
+            return
+        }
+
+        dispatchPrompt(sessionId: sid, text: text, images: imgs, files: files)
+    }
+
+    func sendQueuedNow(_ id: UUID) {
+        guard let idx = queuedMessages.firstIndex(where: { $0.id == id }) else { return }
+        let item = queuedMessages.remove(at: idx)
+        // Put at the front so once cancel finishes, it fires immediately
+        queuedMessages.insert(item, at: 0)
+        if isGenerating {
+            cancelGeneration()
+        } else {
+            flushNextQueuedMessage()
+        }
+    }
+
+    func recallQueuedMessage(_ id: UUID) {
+        guard let idx = queuedMessages.firstIndex(where: { $0.id == id }) else { return }
+        let item = queuedMessages.remove(at: idx)
+        if draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            draftText = item.text
+        } else {
+            draftText = item.text + "\n" + draftText
+        }
+        attachedImages.append(contentsOf: item.images)
+        attachedFiles.append(contentsOf: item.files)
+    }
+
+    func removeQueuedMessage(_ id: UUID) {
+        queuedMessages.removeAll { $0.id == id }
+    }
+
+    private func flushNextQueuedMessage() {
+        guard !isGenerating, !queuedMessages.isEmpty, let sid = activeSessionId, isConnected else { return }
+        let next = queuedMessages.removeFirst()
+        dispatchPrompt(sessionId: sid, text: next.text, images: next.images, files: next.files)
+    }
+
+    private func dispatchPrompt(sessionId sid: String, text: String, images imgs: [AttachedImage], files: [AttachedFile]) {
         var finalText = text
         if !files.isEmpty {
             let fileLines = files.map { "- \($0.path)" }.joined(separator: "\n")
@@ -847,6 +892,7 @@ final class AppViewModel: ObservableObject {
             }
             renderTick += 1
             refreshSessions()
+            flushNextQueuedMessage()
 
         case .permissionRequested(let req):
             pendingPermission = req

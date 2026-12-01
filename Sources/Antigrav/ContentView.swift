@@ -458,10 +458,13 @@ struct ContentView: View {
             .frame(height: 128)
             .allowsHitTesting(false)
 
-            // Floating bottom stack: Slash menu + Permission card + Liquid Glass Composer
+            // Floating bottom stack: Slash menu + Queued strip + Permission card + Liquid Glass Composer
             VStack(spacing: 8) {
                 if vm.isSlashMenuVisible {
                     slashCommandMenu
+                }
+                if !vm.queuedMessages.isEmpty {
+                    queuedMessagesCard
                 }
                 if let perm = vm.pendingPermission {
                     permissionCard(perm)
@@ -485,6 +488,46 @@ struct ContentView: View {
         case .warm:
             return Color(red: 0.965, green: 0.941, blue: 0.863)
         }
+    }
+
+    private var queuedMessagesCard: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            ForEach(vm.queuedMessages) { item in
+                HStack(spacing: 8) {
+                    Image(systemName: "clock.arrow.circlepath")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Color.accentColor)
+                    Text("排队等待发送：\(item.preview)")
+                        .font(.system(size: 12))
+                        .lineLimit(1)
+                    Spacer()
+                    Button("立即发送") {
+                        vm.sendQueuedNow(item.id)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .help("中断当前回复并立即发送这条消息")
+                    Button("撤回") {
+                        vm.recallQueuedMessage(item.id)
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    Button {
+                        vm.removeQueuedMessage(item.id)
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .liquidGlassSurface(cornerRadius: 14)
+        .shadow(color: .black.opacity(0.08), radius: 10, y: 3)
     }
 
     private var slashCommandMenu: some View {
@@ -906,7 +949,23 @@ struct ContentView: View {
                         .background(Color.primary.opacity(0.05), in: Capsule())
                 }
 
+                let canSend = vm.isConnected
+                    && (!vm.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        || !vm.attachedImages.isEmpty
+                        || !vm.attachedFiles.isEmpty)
+
                 if vm.isGenerating {
+                    if canSend {
+                        Button {
+                            vm.sendMessage()
+                        } label: {
+                            Image(systemName: "text.badge.plus")
+                                .font(.system(size: 17))
+                                .foregroundStyle(Color.accentColor)
+                        }
+                        .buttonStyle(.plain)
+                        .help("加入待发队列（等本轮结束后自动发送）")
+                    }
                     Button {
                         vm.cancelGeneration()
                     } label: {
@@ -917,10 +976,6 @@ struct ContentView: View {
                     .buttonStyle(.plain)
                     .help("停止生成")
                 } else {
-                    let canSend = vm.isConnected
-                        && (!vm.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                            || !vm.attachedImages.isEmpty
-                            || !vm.attachedFiles.isEmpty)
                     Button {
                         vm.sendMessage()
                     } label: {
