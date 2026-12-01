@@ -89,6 +89,21 @@ struct AttachedImage: Identifiable {
     var dataUrl: String { "data:\(mimeType);base64,\(base64)" }
 }
 
+struct AttachedFile: Identifiable, Hashable {
+    let id = UUID()
+    let url: URL
+    var name: String { url.lastPathComponent }
+    var path: String { url.path }
+}
+
+struct WorkspaceSessionGroup: Identifiable {
+    var id: String { cwd }
+    let cwd: String
+    let folderName: String
+    let sessions: [SessionSummary]
+    let containsActive: Bool
+}
+
 struct ToolActivity: Identifiable, Codable {
     let id: String
     var title: String

@@ -47,17 +47,76 @@ extension View {
 struct ContentView: View {
     @ObservedObject var vm: AppViewModel
     @ObservedObject var updater: UpdateManager
+    @Environment(\.colorScheme) private var systemColorScheme
+
+    private var effectiveTheme: ReadingTheme {
+        if vm.readingTheme == .system {
+            return systemColorScheme == .dark ? .dark : .light
+        }
+        return vm.readingTheme
+    }
 
     var body: some View {
         NavigationSplitView(columnVisibility: $vm.columnVisibility) {
             sidebarView
-                .navigationSplitViewColumnWidth(min: 230, ideal: 268, max: 340)
+                .navigationSplitViewColumnWidth(min: 236, ideal: 276, max: 350)
         } detail: {
             detailView
         }
         .preferredColorScheme(vm.preferredColorScheme)
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
         .navigationTitle(vm.activeSessionTitle)
+        .alert("重命名会话", isPresented: Binding(
+            get: { vm.renamingSession != nil },
+            set: { if !$0 { vm.renamingSession = nil } }
+        )) {
+            TextField("输入新名称", text: $vm.renameDraft)
+            Button("取消", role: .cancel) { vm.renamingSession = nil }
+            Button("保存") { vm.commitRename() }
+        } message: {
+            Text("仅修改本客户端显示标题，不改动 agy CLI 数据。")
+        }
+        .confirmationDialog(
+            "确定要永久删除这个会话吗？",
+            isPresented: Binding(
+                get: { vm.deletingSession != nil },
+                set: { if !$0 { vm.deletingSession = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let target = vm.deletingSession {
+                Button("删除「\(vm.displayTitle(for: target))」", role: .destructive) {
+                    vm.deleteSession(target)
+                }
+            }
+            Button("取消", role: .cancel) { vm.deletingSession = nil }
+        } message: {
+            Text("将通过官方 agy conversations clean 命令从本机删除该会话记录。")
+        }
+        .overlay {
+            if let img = vm.previewImage {
+                ZStack {
+                    Color.black.opacity(0.75)
+                        .ignoresSafeArea()
+                        .onTapGesture { vm.previewImage = nil }
+                    VStack(spacing: 12) {
+                        Image(nsImage: img)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(maxWidth: 920, maxHeight: 680)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .shadow(color: .black.opacity(0.45), radius: 24)
+                        Button("关闭预览") {
+                            vm.previewImage = nil
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                    .padding(28)
+                }
+                .transition(.opacity)
+            }
+        }
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 Button {
@@ -198,8 +257,8 @@ struct ContentView: View {
 
             Divider().opacity(0.5)
 
-            // Sessions List
-            if vm.filteredSessions.isEmpty {
+            // Sessions List grouped by workspace folder
+            if vm.groupedSessions.isEmpty {
                 VStack(spacing: 8) {
                     Spacer()
                     Image(systemName: "bubble.left.and.bubble.right")
@@ -220,9 +279,63 @@ struct ContentView: View {
                         }
                     }
                 )) {
-                    ForEach(vm.filteredSessions) { item in
-                        sessionRow(item)
-                            .tag(item.id)
+                    ForEach(vm.groupedSessions) { group in
+                        Section {
+                            ForEach(group.sessions) { item in
+                                sessionRow(item)
+                                    .tag(item.id)
+                                    .contextMenu {
+                                        Button {
+                                            vm.beginRename(item)
+                                        } label: {
+                                            Label("重命名…", systemImage: "pencil")
+                                        }
+                                        if !item.cwd.isEmpty {
+                                            Button {
+                                                NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: item.cwd)
+                                            } label: {
+                                                Label("在访达中显示目录", systemImage: "folder")
+                                            }
+                                        }
+                                        Button {
+                                            let pb = NSPasteboard.general
+                                            pb.clearContents()
+                                            pb.setString(item.id, forType: .string)
+                                        } label: {
+                                            Label("复制会话 ID", systemImage: "doc.on.doc")
+                                        }
+                                        Divider()
+                                        Button(role: .destructive) {
+                                            vm.deletingSession = item
+                                        } label: {
+                                            Label("删除会话", systemImage: "trash")
+                                        }
+                                    }
+                            }
+                        } header: {
+                            HStack(spacing: 5) {
+                                Image(systemName: group.containsActive ? "folder.fill" : "folder")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(group.containsActive ? Color.accentColor : Color.secondary)
+                                Text(group.folderName)
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(group.containsActive ? Color.primary : Color.secondary)
+                                    .lineLimit(1)
+                                Text("\(group.sessions.count)")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.tertiary)
+                                Spacer()
+                                Button {
+                                    vm.createNewSessionInWorkspace(group.cwd)
+                                } label: {
+                                    Image(systemName: "plus")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                                .help("在 \(group.folderName) 中新建对话")
+                            }
+                        }
                     }
                 }
                 .listStyle(.sidebar)
@@ -255,28 +368,40 @@ struct ContentView: View {
     }
 
     private func sessionRow(_ item: SessionSummary) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(item.displayTitle)
-                .font(.system(size: 13, weight: item.id == vm.activeSessionId ? .semibold : .regular))
-                .lineLimit(1)
-            HStack(spacing: 6) {
-                if vm.sessionScope == .all && !item.folderName.isEmpty {
-                    Text(item.folderName)
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(Color.primary.opacity(0.06), in: Capsule())
-                        .lineLimit(1)
-                }
+        let isActive = item.id == vm.activeSessionId
+        return HStack(spacing: 7) {
+            if isActive {
+                Circle()
+                    .fill(Color.accentColor)
+                    .frame(width: 6, height: 6)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(vm.displayTitle(for: item))
+                    .font(.system(size: 12.5, weight: isActive ? .semibold : .regular))
+                    .foregroundStyle(isActive ? Color.primary : Color.primary.opacity(0.86))
+                    .lineLimit(1)
                 if let dt = item.updatedAt {
                     Text(dt, style: .relative)
-                        .font(.system(size: 10.5))
+                        .font(.system(size: 10))
                         .foregroundStyle(.tertiary)
                 }
             }
+            Spacer(minLength: 0)
+            if isActive {
+                Text("当前")
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(Color.accentColor.opacity(0.14), in: Capsule())
+            }
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 3)
+        .padding(.horizontal, 4)
+        .background(
+            isActive ? Color.accentColor.opacity(0.10) : Color.clear,
+            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+        )
     }
 
     // MARK: - Detail Canvas + Floating Liquid Glass Composer with Soft Edge Fade
@@ -287,7 +412,7 @@ struct ContentView: View {
                 messages: vm.messages,
                 renderTick: vm.renderTick,
                 isGenerating: vm.isGenerating,
-                theme: vm.readingTheme,
+                theme: effectiveTheme,
                 fontSize: vm.fontSize
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -352,10 +477,8 @@ struct ContentView: View {
     }
 
     private var themeBaseColor: Color {
-        switch vm.readingTheme {
-        case .system:
-            return Color(nsColor: .windowBackgroundColor)
-        case .light:
+        switch effectiveTheme {
+        case .light, .system:
             return Color(red: 0.985, green: 0.986, blue: 0.990)
         case .dark:
             return Color(red: 0.094, green: 0.098, blue: 0.114)
@@ -553,16 +676,7 @@ struct ContentView: View {
 
     @ViewBuilder
     private var backgroundLayer: some View {
-        switch vm.readingTheme {
-        case .system:
-            Color(nsColor: .windowBackgroundColor)
-        case .light:
-            Color(red: 0.985, green: 0.986, blue: 0.990)
-        case .dark:
-            Color(red: 0.094, green: 0.098, blue: 0.114)
-        case .warm:
-            Color(red: 0.965, green: 0.941, blue: 0.863)
-        }
+        themeBaseColor
     }
 
     private func permissionCard(_ perm: PendingPermission) -> some View {
@@ -611,8 +725,8 @@ struct ContentView: View {
 
     private var composerCard: some View {
         VStack(spacing: 5) {
-            // Attached images strip
-            if !vm.attachedImages.isEmpty {
+            // Attached images + files strip
+            if !vm.attachedImages.isEmpty || !vm.attachedFiles.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(vm.attachedImages) { img in
@@ -627,6 +741,10 @@ struct ContentView: View {
                                             RoundedRectangle(cornerRadius: 8, style: .continuous)
                                                 .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
                                         )
+                                        .onTapGesture {
+                                            vm.previewImage = nsImg
+                                        }
+                                        .help("点击预览大图")
                                     Button {
                                         vm.removeAttachedImage(img.id)
                                     } label: {
@@ -641,6 +759,29 @@ struct ContentView: View {
                                 .padding(.trailing, 4)
                             }
                         }
+
+                        ForEach(vm.attachedFiles) { file in
+                            HStack(spacing: 5) {
+                                Image(systemName: "doc.text.fill")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(Color.accentColor)
+                                Text(file.name)
+                                    .font(.system(size: 11.5))
+                                    .lineLimit(1)
+                                    .frame(maxWidth: 150)
+                                Button {
+                                    vm.removeAttachedFile(file.id)
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        }
                     }
                 }
             }
@@ -648,7 +789,7 @@ struct ContentView: View {
             // Text input area (compact by default)
             ZStack(alignment: .topLeading) {
                 if vm.draftText.isEmpty {
-                    Text("输入问题（Enter 发送 · Shift+Enter 换行 · ⌘V 或拖拽图片）…")
+                    Text("输入问题（Enter 发送 · Shift+Enter 换行 · / 命令 · ⌘V 或拖拽文件/图片）…")
                         .font(.system(size: 13.5))
                         .foregroundStyle(.tertiary)
                         .padding(.top, 5)
@@ -660,7 +801,7 @@ struct ContentView: View {
                     placeholder: "",
                     onSubmit: { vm.sendMessage() },
                     onPasteImage: { vm.pasteImageFromClipboard() },
-                    onDropImageURLs: { urls in vm.attachImages(from: urls) },
+                    onDropImageURLs: { urls in vm.attachURLs(urls) },
                     onDropNSImage: { img in vm.attachNSImage(img) }
                 )
                 .frame(minHeight: 26, maxHeight: 84)
@@ -669,14 +810,14 @@ struct ContentView: View {
             // Bottom native control strip
             HStack(spacing: 8) {
                 Button {
-                    vm.pickImagesFromPanel()
+                    vm.pickFilesFromPanel()
                 } label: {
-                    Image(systemName: "photo.badge.plus")
-                        .font(.system(size: 14))
+                    Image(systemName: "paperclip")
+                        .font(.system(size: 14, weight: .medium))
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
-                .help("添加图片（也支持 ⌘V 粘贴截图）")
+                .help("添加文件或图片（支持拖拽与 ⌘V 粘贴截图）")
 
                 // Model selector
                 if let modelOpt = vm.modelOption, !modelOpt.options.isEmpty {
@@ -778,7 +919,8 @@ struct ContentView: View {
                 } else {
                     let canSend = vm.isConnected
                         && (!vm.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                            || !vm.attachedImages.isEmpty)
+                            || !vm.attachedImages.isEmpty
+                            || !vm.attachedFiles.isEmpty)
                     Button {
                         vm.sendMessage()
                     } label: {
@@ -804,7 +946,7 @@ struct ContentView: View {
                     provider.loadDataRepresentation(forTypeIdentifier: UTType.fileURL.identifier) { data, _ in
                         guard let data, let url = URL(dataRepresentation: data, relativeTo: nil) else { return }
                         Task { @MainActor in
-                            vm.attachImage(from: url)
+                            vm.attachURLs([url])
                         }
                     }
                 } else if provider.hasItemConformingToTypeIdentifier(UTType.png.identifier) {
@@ -890,10 +1032,18 @@ struct ContentView: View {
 
             Divider()
 
-            Text("注：官方 ACP 协议暂未开放 5 小时/每周账户总配额百分比，如需查看总配额可在终端运行 agy 输入 /usage。")
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Text("账户 5h / 每周总配额未通过 ACP 开放")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("终端查 /usage") {
+                    vm.showUsagePopover = false
+                    vm.openTerminalForUsage()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+            }
         }
         .padding(14)
         .frame(width: 320)

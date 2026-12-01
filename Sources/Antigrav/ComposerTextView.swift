@@ -28,7 +28,7 @@ final class SmartComposerNSTextView: NSTextView {
         super.paste(sender)
     }
 
-    private func extractDraggedImageURLs(_ sender: NSDraggingInfo) -> [URL] {
+    private func extractDraggedFileURLs(_ sender: NSDraggingInfo) -> [URL] {
         let pb = sender.draggingPasteboard
         var results: [URL] = []
         if let urls = pb.readObjects(forClasses: [NSURL.self], options: [
@@ -43,32 +43,32 @@ final class SmartComposerNSTextView: NSTextView {
                 }
             }
         }
-        return results.filter { Self.imageExtensions.contains($0.pathExtension.lowercased()) }
+        return results
     }
 
-    private func hasDraggedImage(_ sender: NSDraggingInfo) -> Bool {
-        if !extractDraggedImageURLs(sender).isEmpty { return true }
+    private func hasDraggedFileOrImage(_ sender: NSDraggingInfo) -> Bool {
+        if !extractDraggedFileURLs(sender).isEmpty { return true }
         let pb = sender.draggingPasteboard
         return NSImage.canInit(with: pb)
     }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        if hasDraggedImage(sender) {
+        if hasDraggedFileOrImage(sender) {
             return .copy
         }
         return super.draggingEntered(sender)
     }
 
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
-        if hasDraggedImage(sender) {
+        if hasDraggedFileOrImage(sender) {
             return .copy
         }
         return super.draggingUpdated(sender)
     }
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        let imgURLs = extractDraggedImageURLs(sender)
-        if !imgURLs.isEmpty, let onDropImageURLs, onDropImageURLs(imgURLs) {
+        let fileURLs = extractDraggedFileURLs(sender)
+        if !fileURLs.isEmpty, let onDropImageURLs, onDropImageURLs(fileURLs) {
             return true
         }
         if let img = NSImage(pasteboard: sender.draggingPasteboard),

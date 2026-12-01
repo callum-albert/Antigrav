@@ -50,8 +50,16 @@ final class AppViewModel: ObservableObject {
         didSet { selectedSlashIndex = 0 }
     }
     @Published var attachedImages: [AttachedImage] = []
+    @Published var attachedFiles: [AttachedFile] = []
+    @Published var previewImage: NSImage?
     @Published var pendingPermission: PendingPermission?
     @Published var columnVisibility: NavigationSplitViewVisibility = .all
+
+    // Local display title overrides for renamed sessions (never touches agy internal DB)
+    @Published var customTitles: [String: String] = [:]
+    @Published var renamingSession: SessionSummary?
+    @Published var renameDraft: String = ""
+    @Published var deletingSession: SessionSummary?
 
     private var savedModel: String {
         get { UserDefaults.standard.string(forKey: "antigrav.preferredModel") ?? "" }
@@ -85,6 +93,10 @@ final class AppViewModel: ObservableObject {
         let savedFont = UserDefaults.standard.integer(forKey: "antigrav.fontSize")
         self.fontSize = (12...24).contains(savedFont) ? savedFont : 15
 
+        if let savedTitles = UserDefaults.standard.dictionary(forKey: "antigrav.customTitles") as? [String: String] {
+            self.customTitles = savedTitles
+        }
+
         client.onEvent = { [weak self] event in
             self?.handleEvent(event)
         }
@@ -102,6 +114,14 @@ final class AppViewModel: ObservableObject {
                event.charactersIgnoringModifiers?.lowercased() == "s" {
                 Task { @MainActor [weak self] in
                     self?.toggleSidebar()
+                }
+                return nil
+            }
+
+            // Esc closes image preview lightbox if open
+            if self.previewImage != nil && event.keyCode == 53 && mods.isEmpty {
+                Task { @MainActor [weak self] in
+                    self?.previewImage = nil
                 }
                 return nil
             }
@@ -216,6 +236,135 @@ final class AppViewModel: ObservableObject {
         answerPermission(preferred?.optionId)
     }
 
+    func displayTitle(for item: SessionSummary) -> String {
+        if let custom = customTitles[item.id]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !custom.isEmpty {
+            return custom
+        }
+        return item.displayTitle
+    }
+
+    var groupedSessions: [WorkspaceSessionGroup] {
+        let items = filteredSessions
+        var buckets: [String: [SessionSummary]] = [:]
+        for item in items {
+            let key = item.cwd.isEmpty ? workspacePath : item.cwd
+            buckets[key, default: []].append(item)
+        }
+
+        var groups: [WorkspaceSessionGroup] = buckets.map { cwd, list in
+            // Sort sessions: active session pinned at top, then newest first
+            let sorted = list.sorted { a, b in
+                let aActive = a.id == activeSessionId
+                let bActive = b.id == activeSessionId
+                if aActive != bActive { return aActive }
+                return (a.updatedAt ?? .distantPast) > (b.updatedAt ?? .distantPast)
+            }
+            let hasActive = sorted.contains(where: { $0.id == activeSessionId })
+            let name = URL(fileURLWithPath: cwd).lastPathComponent
+            return WorkspaceSessionGroup(
+                cwd: cwd,
+                folderName: name.isEmpty ? cwd : name,
+                sessions: sorted,
+                containsActive: hasActive
+            )
+        }
+
+        // Pin the workspace group containing the active session (or current workspace) to the top
+        groups.sort { a, b in
+            if a.containsActive != b.containsActive { return a.containsActive }
+            let aCurrent = a.cwd == workspacePath
+            let bCurrent = b.cwd == workspacePath
+            if aCurrent != bCurrent { return aCurrent }
+            let aTime = a.sessions.first?.updatedAt ?? .distantPast
+            let bTime = b.sessions.first?.updatedAt ?? .distantPast
+            return aTime > bTime
+        }
+        return groups
+    }
+
+    func beginRename(_ item: SessionSummary) {
+        renamingSession = item
+        renameDraft = displayTitle(for: item)
+    }
+
+    func commitRename() {
+        guard let item = renamingSession else { return }
+        let trimmed = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            customTitles.removeValue(forKey: item.id)
+        } else {
+            customTitles[item.id] = trimmed
+        }
+        UserDefaults.standard.set(customTitles, forKey: "antigrav.customTitles")
+        if item.id == activeSessionId {
+            activeSessionTitle = displayTitle(for: item)
+        }
+        renamingSession = nil
+        renameDraft = ""
+    }
+
+    func deleteSession(_ item: SessionSummary) {
+        deletingSession = nil
+        guard let agyPath = ACPClient.resolveAgyPath() else {
+            errorBanner = "未找到 agy 可执行文件"
+            return
+        }
+        let sid = item.id
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: agyPath)
+            proc.arguments = ["conversations", "clean", "--yes", sid]
+            let errPipe = Pipe()
+            proc.standardError = errPipe
+            do {
+                try proc.run()
+                proc.waitUntilExit()
+                let ok = proc.terminationStatus == 0
+                let errMsg = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                await MainActor.run {
+                    guard let self else { return }
+                    if ok {
+                        self.sessions.removeAll { $0.id == sid }
+                        self.customTitles.removeValue(forKey: sid)
+                        UserDefaults.standard.set(self.customTitles, forKey: "antigrav.customTitles")
+                        if self.activeSessionId == sid {
+                            self.createNewSession()
+                        } else {
+                            self.refreshSessions()
+                        }
+                    } else {
+                        self.errorBanner = "删除会话失败：\(errMsg.trimmingCharacters(in: .whitespacesAndNewlines))"
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    self?.errorBanner = "删除会话失败：\(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    func createNewSessionInWorkspace(_ cwd: String) {
+        if cwd != workspacePath && FileManager.default.fileExists(atPath: cwd) {
+            workspacePath = cwd
+        }
+        createNewSession()
+    }
+
+    func openTerminalForUsage() {
+        let script = """
+        tell application "Terminal"
+            activate
+            do script "/Users/callum/.local/bin/agy"
+        end tell
+        """
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        proc.arguments = ["-e", script]
+        try? proc.run()
+    }
+
     var filteredSessions: [SessionSummary] {
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let base = sessions
@@ -314,7 +463,7 @@ final class AppViewModel: ObservableObject {
         isGenerating = false
         messages = []
         activeSessionId = summary.id
-        activeSessionTitle = summary.displayTitle
+        activeSessionTitle = displayTitle(for: summary)
         contextUsed = 0
         contextSize = 0
         resetSessionUsage()
@@ -350,7 +499,8 @@ final class AppViewModel: ObservableObject {
 
         let text = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
         let imgs = attachedImages
-        guard !text.isEmpty || !imgs.isEmpty else { return }
+        let files = attachedFiles
+        guard !text.isEmpty || !imgs.isEmpty || !files.isEmpty else { return }
         guard let sid = activeSessionId, isConnected else {
             errorBanner = "尚未连接到 agy 会话，正在尝试重新连接…"
             connect()
@@ -360,12 +510,20 @@ final class AppViewModel: ObservableObject {
         errorBanner = nil
         draftText = ""
         attachedImages = []
+        attachedFiles = []
+
+        var finalText = text
+        if !files.isEmpty {
+            let fileLines = files.map { "- \($0.path)" }.joined(separator: "\n")
+            let prefix = "请参考以下本地文件：\n\(fileLines)"
+            finalText = text.isEmpty ? prefix : "\(prefix)\n\n\(text)"
+        }
 
         // Optimistically append user message + placeholder assistant bubble
         messages.append(
             ChatMessage(
                 role: "user",
-                markdown: text,
+                markdown: finalText,
                 images: imgs.map(\.dataUrl)
             )
         )
@@ -374,7 +532,7 @@ final class AppViewModel: ObservableObject {
         isGenerating = true
         renderTick += 1
 
-        client.sendPrompt(sessionId: sid, text: text, images: imgs)
+        client.sendPrompt(sessionId: sid, text: finalText, images: imgs)
     }
 
     func cancelGeneration() {
@@ -454,18 +612,35 @@ final class AppViewModel: ObservableObject {
         }
     }
 
-    func pickImagesFromPanel() {
+    func pickFilesFromPanel() {
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = true
-        panel.allowedContentTypes = [.png, .jpeg, .webP, .gif, .bmp]
-        panel.prompt = "添加图片"
+        panel.prompt = "添加文件"
         if panel.runModal() == .OK {
-            for url in panel.urls {
-                attachImage(from: url)
+            attachURLs(panel.urls)
+        }
+    }
+
+    @discardableResult
+    func attachURLs(_ urls: [URL]) -> Bool {
+        var added = false
+        for url in urls where url.isFileURL {
+            if attachImage(from: url) {
+                added = true
+            } else {
+                if !attachedFiles.contains(where: { $0.path == url.path }) {
+                    attachedFiles.append(AttachedFile(url: url))
+                }
+                added = true
             }
         }
+        return added
+    }
+
+    func removeAttachedFile(_ id: UUID) {
+        attachedFiles.removeAll { $0.id == id }
     }
 
     @discardableResult

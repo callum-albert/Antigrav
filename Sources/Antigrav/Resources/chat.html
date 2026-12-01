@@ -443,7 +443,7 @@
     function extractTokcostLines(rawMd) {
       const tokcostLines = [];
       const cleaned = (rawMd || "").replace(
-        /^[ \t]*(?:⚠️?|△|▲)?[ \t]*((?:🟢|🔴|🟡)[ \t]*上下文大小[^\n]*)$/gm,
+        /^[ \t>*-]*(?:⚠️?|△|▲)?[ \t]*((?:🟢|🔴|🟡)[ \t]*上下文大小[^\n]*)$/gm,
         (_, line) => {
           tokcostLines.push(line.trim());
           return "";
