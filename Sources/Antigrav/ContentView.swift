@@ -42,6 +42,23 @@ extension View {
             .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
         #endif
     }
+
+    @ViewBuilder
+    func liquidGlassInteractiveCapsule() -> some View {
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *) {
+            self.glassEffect(.regular.interactive(), in: Capsule())
+        } else {
+            self
+                .background(.regularMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
+        }
+        #else
+        self
+            .background(.regularMaterial, in: Capsule())
+            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
+        #endif
+    }
 }
 
 struct ContentView: View {
@@ -79,16 +96,7 @@ struct ContentView: View {
                 }
 
                 detailView
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(effectiveTheme == .dark ? 0.12 : 0.08), lineWidth: 1)
-                    )
-                    .shadow(color: .black.opacity(effectiveTheme == .dark ? 0.28 : 0.06), radius: 10, y: 2)
-                    .padding(.top, vm.sidebarVisible ? 8 : 34)
-                    .padding(.trailing, 8)
-                    .padding(.bottom, 8)
-                    .padding(.leading, vm.sidebarVisible ? 0 : 8)
+                    .background(themeBaseColor.ignoresSafeArea(.all))
                     .ignoresSafeArea(.container, edges: .top)
             }
 
@@ -99,8 +107,10 @@ struct ContentView: View {
                 ) {
                     vm.toggleSidebar()
                 }
+                .padding(.horizontal, 2)
+                .liquidGlassInteractiveCapsule()
                 .padding(.leading, 78)
-                .padding(.top, 5)
+                .padding(.top, 6)
                 .ignoresSafeArea(.container, edges: .top)
             }
         }
@@ -163,80 +173,83 @@ struct ContentView: View {
     private var windowShellBackground: some View {
         switch effectiveTheme {
         case .warm:
-            Color(red: 0.925, green: 0.896, blue: 0.808)
-        case .dark:
-            Rectangle().fill(.ultraThinMaterial).background(Color(red: 0.06, green: 0.065, blue: 0.08))
-        case .light, .system:
-            Rectangle().fill(.ultraThinMaterial).background(Color(red: 0.93, green: 0.94, blue: 0.96))
+            ZStack {
+                SidebarVibrancyBackground()
+                Color(red: 0.945, green: 0.910, blue: 0.815).opacity(0.72)
+            }
+        case .dark, .light, .system:
+            SidebarVibrancyBackground()
         }
     }
 
     // MARK: - Sidebar
 
     private var sidebarResizeDivider: some View {
-        ZStack {
-            Color.clear
-            Capsule()
-                .fill(
-                    dividerState.dragStartWidth != nil
-                        ? Color.accentColor.opacity(0.55)
-                        : (dividerState.isHovered ? Color.primary.opacity(0.20) : Color.clear)
-                )
-                .frame(width: 2.5)
-                .padding(.vertical, 16)
-                .animation(.easeInOut(duration: 0.14), value: dividerState.isHovered)
-                .animation(.easeInOut(duration: 0.14), value: dividerState.dragStartWidth != nil)
-        }
-        .frame(width: 8)
-        .contentShape(Rectangle())
-        .background(ResizeCursorOverlay())
-        .onHover { hovering in
-            dividerState.isHovered = hovering
-        }
-        .gesture(
-            DragGesture(minimumDistance: 0, coordinateSpace: .global)
-                .onChanged { value in
-                    if dividerState.dragStartWidth == nil {
-                        dividerState.dragStartWidth = clampedSidebarWidth
+        Rectangle()
+            .fill(
+                dividerState.dragStartWidth != nil
+                    ? Color.accentColor.opacity(0.65)
+                    : Color.primary.opacity(effectiveTheme == .dark ? 0.14 : 0.09)
+            )
+            .frame(width: dividerState.dragStartWidth != nil ? 2 : 1)
+            .overlay(
+                Color.clear
+                    .frame(width: 8)
+                    .contentShape(Rectangle())
+                    .background(ResizeCursorOverlay())
+                    .onHover { hovering in
+                        dividerState.isHovered = hovering
                     }
-                    let proposed = (dividerState.dragStartWidth ?? clampedSidebarWidth) + value.translation.width
-                    vm.sidebarWidth = min(max(proposed, minSidebarWidth), maxSidebarWidth)
-                }
-                .onEnded { _ in
-                    dividerState.dragStartWidth = nil
-                }
-        )
-        .onTapGesture(count: 2) {
-            withAnimation(.easeInOut(duration: 0.18)) {
-                vm.sidebarWidth = defaultSidebarWidth
-            }
-        }
-        .help("拖拽调整侧边栏宽度，双击重置")
+                    .gesture(
+                        DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                            .onChanged { value in
+                                if dividerState.dragStartWidth == nil {
+                                    dividerState.dragStartWidth = clampedSidebarWidth
+                                }
+                                let proposed = (dividerState.dragStartWidth ?? clampedSidebarWidth) + value.translation.width
+                                vm.sidebarWidth = min(max(proposed, minSidebarWidth), maxSidebarWidth)
+                            }
+                            .onEnded { _ in
+                                dividerState.dragStartWidth = nil
+                            }
+                    )
+                    .onTapGesture(count: 2) {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            vm.sidebarWidth = defaultSidebarWidth
+                        }
+                    }
+                    .help("拖拽调整侧边栏宽度，双击重置")
+            )
+            .zIndex(2)
     }
 
     private var sidebarView: some View {
         VStack(spacing: 0) {
-            // Native titlebar-aligned toolbar row (same horizontal axis as macOS traffic lights)
-            HStack(spacing: 4) {
+            // Native titlebar-aligned Liquid Glass toolbar cluster (same horizontal axis as macOS traffic lights)
+            HStack(spacing: 0) {
                 Spacer(minLength: 74)
-                SidebarToolbarIconButton(
-                    systemName: "folder.badge.plus",
-                    helpText: "打开工作区目录 (⌘O)"
-                ) {
-                    vm.chooseWorkspace()
+                HStack(spacing: 2) {
+                    SidebarToolbarIconButton(
+                        systemName: "folder.badge.plus",
+                        helpText: "打开工作区目录 (⌘O)"
+                    ) {
+                        vm.chooseWorkspace()
+                    }
+                    SidebarToolbarIconButton(
+                        systemName: "sidebar.left",
+                        helpText: "隐藏侧边栏 (⌘S)"
+                    ) {
+                        vm.toggleSidebar()
+                    }
                 }
-                SidebarToolbarIconButton(
-                    systemName: "sidebar.left",
-                    helpText: "隐藏侧边栏 (⌘S)"
-                ) {
-                    vm.toggleSidebar()
-                }
+                .padding(.horizontal, 3)
+                .padding(.vertical, 1)
+                .liquidGlassInteractiveCapsule()
             }
-            .frame(height: 36)
-            .padding(.leading, 12)
-            .padding(.trailing, 4)
+            .frame(height: 38)
+            .padding(.horizontal, 12)
 
-            // Full-width clean search bar
+            // Full-width Liquid Glass search capsule
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 12))
@@ -255,12 +268,11 @@ struct ContentView: View {
                     .buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal, 9)
+            .padding(.horizontal, 10)
             .padding(.vertical, 6)
-            .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .padding(.leading, 12)
-            .padding(.trailing, 4)
-            .padding(.top, 2)
+            .liquidGlassCapsule()
+            .padding(.horizontal, 12)
+            .padding(.top, 4)
             .padding(.bottom, 10)
 
             // Workspace-grouped sessions (fixed-position chevron & '+' with clean hover states)
@@ -331,8 +343,7 @@ struct ContentView: View {
                             }
                         }
                     }
-                    .padding(.leading, 10)
-                    .padding(.trailing, 4)
+                    .padding(.horizontal, 10)
                     .padding(.bottom, 10)
                 }
             }
@@ -358,8 +369,7 @@ struct ContentView: View {
                     .controlSize(.mini)
                 }
             }
-            .padding(.leading, 14)
-            .padding(.trailing, 8)
+            .padding(.horizontal, 14)
             .padding(.vertical, 9)
         }
     }
@@ -372,10 +382,6 @@ struct ContentView: View {
                     .controlSize(.mini)
                     .scaleEffect(0.75)
                     .frame(width: 12, height: 12)
-            } else if isActive {
-                Circle()
-                    .fill(Color.accentColor)
-                    .frame(width: 6, height: 6)
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(vm.displayTitle(for: item))
@@ -389,19 +395,19 @@ struct ContentView: View {
                 }
             }
             Spacer(minLength: 0)
-            if isActive {
-                Text(vm.isGenerating ? "运行中" : "当前")
+            if isActive && vm.isGenerating {
+                Text("运行中")
                     .font(.system(size: 9.5, weight: .medium))
-                    .foregroundStyle(vm.isGenerating ? Color.orange : Color.accentColor)
+                    .foregroundStyle(Color.orange)
                     .padding(.horizontal, 5)
                     .padding(.vertical, 1)
-                    .background((vm.isGenerating ? Color.orange : Color.accentColor).opacity(0.14), in: Capsule())
+                    .background(Color.orange.opacity(0.14), in: Capsule())
             }
         }
-        .padding(.vertical, 3)
-        .padding(.horizontal, 4)
+        .padding(.vertical, 4)
+        .padding(.horizontal, 6)
         .background(
-            isActive ? Color.accentColor.opacity(0.10) : Color.clear,
+            isActive ? Color.primary.opacity(effectiveTheme == .dark ? 0.11 : 0.075) : Color.clear,
             in: RoundedRectangle(cornerRadius: 7, style: .continuous)
         )
     }
@@ -432,8 +438,9 @@ struct ContentView: View {
                 }
                 Spacer()
             }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 10)
+            .frame(height: 38)
+            .padding(.leading, vm.sidebarVisible ? 18 : 114)
+            .padding(.trailing, 18)
 
             ZStack(alignment: .bottom) {
                 ChatWebView(
@@ -1161,9 +1168,24 @@ struct ContentView: View {
                 .lineLimit(1)
         }
         .foregroundStyle(.primary.opacity(0.85))
-        .padding(.horizontal, 9)
-        .padding(.vertical, 4)
-        .background(Color.primary.opacity(0.06), in: Capsule())
+        .padding(.horizontal, 10)
+        .padding(.vertical, 4.5)
+        .liquidGlassInteractiveCapsule()
+    }
+}
+
+private struct SidebarVibrancyBackground: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = .sidebar
+        view.blendingMode = .behindWindow
+        view.state = .followsWindowActiveState
+        return view
+    }
+
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
+        nsView.material = .sidebar
+        nsView.blendingMode = .behindWindow
     }
 }
 
@@ -1192,10 +1214,10 @@ private struct SidebarToolbarIconButton: View {
             Image(systemName: systemName)
                 .font(.system(size: 13.5, weight: .regular))
                 .foregroundStyle(hover.isHovered ? Color.primary : Color.secondary)
-                .frame(width: 28, height: 26)
+                .frame(width: 28, height: 24)
                 .background(
-                    hover.isHovered ? Color.primary.opacity(0.075) : Color.clear,
-                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    hover.isHovered ? Color.primary.opacity(0.08) : Color.clear,
+                    in: Capsule()
                 )
         }
         .buttonStyle(.plain)
