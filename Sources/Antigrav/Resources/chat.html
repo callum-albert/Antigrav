@@ -227,13 +227,12 @@
     }
     details.disclosure summary::-webkit-details-marker { display: none; }
     details.disclosure .disc-body {
-      margin-top: 6px;
+      margin-top: 8px;
       white-space: pre-wrap;
-      font-family: "SF Mono", Menlo, monospace;
-      font-size: 11.5px;
-      line-height: 1.5;
-      max-height: 240px;
-      overflow-y: auto;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+      font-size: 13px;
+      line-height: 1.62;
+      color: var(--muted);
     }
 
     /* Expandable Rich Tool Cards */
@@ -1038,14 +1037,14 @@
       return list;
     }
 
-    function messageSignature(m, isLiveTurn, isLastAssistant) {
+    function messageSignature(m, isLiveTurn, isLastAssistant, showThinking) {
       const toolSig = (m.tools || [])
         .map((t) => `${t.id}:${t.status}:${(t.title || "").length}:${(t.output || "").length}:${(t.diffs || []).length}`)
         .join("|");
-      return `${m.role}|${(m.markdown || "").length}|${(m.thinking || "").length}|${(m.images || []).length}|${toolSig}|${m.modelName || ""}|${m.elapsedSeconds || ""}|${isLiveTurn ? 1 : 0}|${isLastAssistant ? 1 : 0}`;
+      return `${m.role}|${(m.markdown || "").length}|${(m.thinking || "").length}|${(m.images || []).length}|${toolSig}|${m.modelName || ""}|${m.elapsedSeconds || ""}|${isLiveTurn ? 1 : 0}|${isLastAssistant ? 1 : 0}|${showThinking ? 1 : 0}`;
     }
 
-    function buildMessageElement(m, isLiveTurn, isLastAssistant) {
+    function buildMessageElement(m, isLiveTurn, isLastAssistant, showThinking) {
       const el = document.createElement("div");
       el.className = `msg ${m.role}`;
       el.dataset.msgId = m.id;
@@ -1108,16 +1107,30 @@
       hdr.appendChild(actions);
       el.appendChild(hdr);
 
-      if (m.thinking && m.thinking.trim()) {
+      if (showThinking && m.thinking && m.thinking.trim()) {
         const det = document.createElement("details");
         det.className = "disclosure";
-        det.innerHTML = `<summary>思考过程（点击展开）</summary><div class="disc-body">${escapeHtml(m.thinking)}</div>`;
+        det.innerHTML = `<summary>思考过程（点击展开全文）</summary><div class="disc-body">${escapeHtml(m.thinking.trim())}</div>`;
         el.appendChild(det);
       }
 
       if (m.tools && m.tools.length) {
         if (isLiveTurn) {
-          el.appendChild(buildToolsList(m.tools));
+          const running = m.tools.filter((t) => t.status !== "completed" && t.status !== "done" && t.status !== "failed" && t.status !== "error");
+          const finished = m.tools.filter((t) => !running.includes(t));
+          if (finished.length) {
+            const det = document.createElement("details");
+            det.className = "disclosure";
+            det.innerHTML = `<summary>已完成 ${finished.length} 项工具调用（点击展开详情与 Diff）</summary>`;
+            const inner = buildToolsList(finished);
+            inner.style.marginTop = "8px";
+            inner.style.marginBottom = "2px";
+            det.appendChild(inner);
+            el.appendChild(det);
+          }
+          if (running.length) {
+            el.appendChild(buildToolsList(running));
+          }
         } else {
           const det = document.createElement("details");
           det.className = "disclosure";
@@ -1214,11 +1227,12 @@
         const m = d.message;
         const stick = isNearBottom();
         const isLiveTurn = Boolean(d.isGenerating);
-        const sig = messageSignature(m, isLiveTurn, true);
+        const showThinking = d.showThinking !== false;
+        const sig = messageSignature(m, isLiveTurn, true, showThinking);
         if (msgSigs.get(m.id) === sig) return;
 
         const existing = msgNodes.get(m.id);
-        const fresh = buildMessageElement(m, isLiveTurn, true);
+        const fresh = buildMessageElement(m, isLiveTurn, true, showThinking);
         if (existing && existing.parentNode === root) {
           // Preserve open state of any <details> the user opened during streaming
           const oldDetails = existing.querySelectorAll("details");
@@ -1282,17 +1296,18 @@
         }
       }
 
+      const showThinking = state.showThinking !== false;
       msgs.forEach((m, idx) => {
         const isLiveTurn = Boolean(state.isGenerating && idx === msgs.length - 1);
         const isLastAssistant = idx === lastAssistantIdx;
-        const sig = messageSignature(m, isLiveTurn, isLastAssistant);
+        const sig = messageSignature(m, isLiveTurn, isLastAssistant, showThinking);
         const existing = msgNodes.get(m.id);
 
         if (existing && msgSigs.get(m.id) === sig) {
           return; // Untouched historical message — zero work!
         }
 
-        const fresh = buildMessageElement(m, isLiveTurn, isLastAssistant);
+        const fresh = buildMessageElement(m, isLiveTurn, isLastAssistant, showThinking);
         if (existing && existing.parentNode === root) {
           root.replaceChild(fresh, existing);
         } else {

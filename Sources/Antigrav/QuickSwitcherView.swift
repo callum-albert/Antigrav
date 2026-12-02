@@ -101,8 +101,8 @@ struct QuickSwitcherView: View {
                                         }
                                         Spacer()
                                         if let dt = item.updatedAt {
-                                            Text(dt, style: .relative)
-                                                .font(.system(size: 10.5))
+                                            Text(formatSessionTime(dt))
+                                                .font(.system(size: 11))
                                                 .foregroundStyle(.tertiary)
                                         }
                                     }

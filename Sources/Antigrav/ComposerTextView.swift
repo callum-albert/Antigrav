@@ -2,6 +2,9 @@ import AppKit
 import SwiftUI
 
 final class SmartComposerNSTextView: NSTextView {
+    var placeholderText: String = "" {
+        didSet { needsDisplay = true }
+    }
     var onSubmit: (() -> Void)?
     var onPasteImage: (() -> Bool)?
     var onDropImageURLs: (([URL]) -> Bool)?
@@ -10,6 +13,45 @@ final class SmartComposerNSTextView: NSTextView {
     private static let imageExtensions: Set<String> = [
         "png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "heif", "tif", "tiff",
     ]
+
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        needsDisplay = true
+    }
+
+    override func unmarkText() {
+        super.unmarkText()
+        needsDisplay = true
+    }
+
+    override func didChangeText() {
+        super.didChangeText()
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        // Only draw placeholder when truly empty AND not composing IME (Pinyin / Japanese / etc.)
+        if string.isEmpty && !hasMarkedText() && !placeholderText.isEmpty {
+            let inset = textContainerInset
+            let pad = textContainer?.lineFragmentPadding ?? 5
+            let rect = NSRect(
+                x: inset.width + pad,
+                y: inset.height,
+                width: max(0, bounds.width - (inset.width + pad) * 2),
+                height: max(0, bounds.height - inset.height * 2)
+            )
+            let style = NSMutableParagraphStyle()
+            style.lineBreakMode = .byTruncatingTail
+            style.lineHeightMultiple = 1.32
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: font ?? NSFont.systemFont(ofSize: 14.5),
+                .foregroundColor: NSColor.tertiaryLabelColor,
+                .paragraphStyle: style,
+            ]
+            (placeholderText as NSString).draw(in: rect, withAttributes: attrs)
+        }
+    }
 
     override func keyDown(with event: NSEvent) {
         let isReturn = event.keyCode == 36 || event.keyCode == 76
@@ -117,6 +159,7 @@ struct ComposerTextView: NSViewRepresentable {
         tv.drawsBackground = false
         tv.font = NSFont.systemFont(ofSize: fontSize)
         tv.typingAttributes = makeTypingAttributes()
+        tv.placeholderText = placeholder
         tv.textColor = .labelColor
         tv.insertionPointColor = .controlAccentColor
         tv.textContainerInset = NSSize(width: 2, height: 4)
@@ -142,9 +185,13 @@ struct ComposerTextView: NSViewRepresentable {
         tv.onPasteImage = onPasteImage
         tv.onDropImageURLs = onDropImageURLs
         tv.onDropNSImage = onDropNSImage
+        if tv.placeholderText != placeholder {
+            tv.placeholderText = placeholder
+        }
         if tv.font?.pointSize != fontSize {
             tv.font = NSFont.systemFont(ofSize: fontSize)
             tv.typingAttributes = makeTypingAttributes()
+            tv.needsDisplay = true
         }
         if tv.string != text && !tv.hasMarkedText() {
             tv.string = text

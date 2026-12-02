@@ -36,6 +36,8 @@ struct SettingsView: View {
                 .pickerStyle(.segmented)
 
                 Stepper("正文字号：\(vm.fontSize) pt", value: $vm.fontSize, in: 12...24)
+
+                Toggle("显示 AI 思考过程（展开后完整显示）", isOn: $vm.showThinking)
             }
 
             Section("系统通知") {

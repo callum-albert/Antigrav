@@ -21,6 +21,9 @@ final class AppViewModel: ObservableObject {
     @Published var notificationsEnabled: Bool {
         didSet { UserDefaults.standard.set(notificationsEnabled, forKey: "antigrav.notificationsEnabled") }
     }
+    @Published var showThinking: Bool {
+        didSet { UserDefaults.standard.set(showThinking, forKey: "antigrav.showThinking") }
+    }
     @Published var readingTheme: ReadingTheme {
         didSet { UserDefaults.standard.set(readingTheme.rawValue, forKey: "antigrav.theme") }
     }
@@ -128,6 +131,11 @@ final class AppViewModel: ObservableObject {
             self.notificationsEnabled = UserDefaults.standard.bool(forKey: "antigrav.notificationsEnabled")
         } else {
             self.notificationsEnabled = true
+        }
+        if UserDefaults.standard.object(forKey: "antigrav.showThinking") != nil {
+            self.showThinking = UserDefaults.standard.bool(forKey: "antigrav.showThinking")
+        } else {
+            self.showThinking = true
         }
 
         let savedTheme = UserDefaults.standard.string(forKey: "antigrav.theme") ?? ReadingTheme.system.rawValue
@@ -853,7 +861,13 @@ final class AppViewModel: ObservableObject {
         let text = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
         let imgs = attachedImages
         let files = attachedFiles
-        guard !text.isEmpty || !imgs.isEmpty || !files.isEmpty else { return }
+        if text.isEmpty && imgs.isEmpty && files.isEmpty {
+            // Pressing Enter again while generating & a queued message exists -> send immediately!
+            if isGenerating, let firstQueued = queuedMessages.first {
+                sendQueuedNow(firstQueued.id)
+            }
+            return
+        }
         guard let sid = activeSessionId, isConnected else {
             errorBanner = "尚未连接到 agy 会话，正在尝试重新连接…"
             connect()

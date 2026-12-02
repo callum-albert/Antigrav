@@ -61,6 +61,7 @@ struct ChatWebView: NSViewRepresentable {
     let isGenerating: Bool
     let theme: ReadingTheme
     let fontSize: Int
+    let showThinking: Bool
     var onRegenerate: (() -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
@@ -95,7 +96,8 @@ struct ChatWebView: NSViewRepresentable {
             renderTick: renderTick,
             isGenerating: isGenerating,
             theme: theme.rawValue,
-            fontSize: fontSize
+            fontSize: fontSize,
+            showThinking: showThinking
         )
     }
 
@@ -111,19 +113,27 @@ struct ChatWebView: NSViewRepresentable {
             let isGenerating: Bool
             let theme: String
             let fontSize: Int
+            let showThinking: Bool
         }
 
         private var lastFingerprint: SyncFingerprint?
         private var lastSyncedTheme: String?
         private var lastSyncedFontSize: Int?
+        private var lastSyncedShowThinking: Bool?
         private var lastSyncedMessageIds: [String] = []
-        private var latestSnapshot: (messages: [ChatMessage], isGenerating: Bool, theme: String, fontSize: Int)?
+        private var latestSnapshot: (messages: [ChatMessage], isGenerating: Bool, theme: String, fontSize: Int, showThinking: Bool)?
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             isLoaded = true
             lastSyncedMessageIds = []
             if let s = latestSnapshot {
-                pushFullState(messages: s.messages, isGenerating: s.isGenerating, theme: s.theme, fontSize: s.fontSize)
+                pushFullState(
+                    messages: s.messages,
+                    isGenerating: s.isGenerating,
+                    theme: s.theme,
+                    fontSize: s.fontSize,
+                    showThinking: s.showThinking
+                )
             }
         }
 
@@ -177,18 +187,20 @@ struct ChatWebView: NSViewRepresentable {
             renderTick: Int,
             isGenerating: Bool,
             theme: String,
-            fontSize: Int
+            fontSize: Int,
+            showThinking: Bool
         ) {
             let fp = SyncFingerprint(
                 renderTick: renderTick,
                 isGenerating: isGenerating,
                 theme: theme,
-                fontSize: fontSize
+                fontSize: fontSize,
+                showThinking: showThinking
             )
             // Zero-cost fast path: skip completely if typing/hovering/timer tick didn't touch chat state
             guard fp != lastFingerprint else { return }
             lastFingerprint = fp
-            latestSnapshot = (messages, isGenerating, theme, fontSize)
+            latestSnapshot = (messages, isGenerating, theme, fontSize, showThinking)
             guard isLoaded else { return }
 
             pendingWork?.cancel()
@@ -200,6 +212,7 @@ struct ChatWebView: NSViewRepresentable {
                 && currentIds == lastSyncedMessageIds
                 && theme == lastSyncedTheme
                 && fontSize == lastSyncedFontSize
+                && showThinking == lastSyncedShowThinking
 
             let delay: TimeInterval = canDeltaPatch ? 0.032 : 0.0
             let work = DispatchWorkItem { [weak self] in
@@ -209,15 +222,17 @@ struct ChatWebView: NSViewRepresentable {
                     && !snap.messages.isEmpty
                     && snapIds == self.lastSyncedMessageIds
                     && snap.theme == self.lastSyncedTheme
-                    && snap.fontSize == self.lastSyncedFontSize,
+                    && snap.fontSize == self.lastSyncedFontSize
+                    && snap.showThinking == self.lastSyncedShowThinking,
                    let lastMsg = snap.messages.last {
-                    self.pushDeltaLastMessage(lastMsg, isGenerating: snap.isGenerating)
+                    self.pushDeltaLastMessage(lastMsg, isGenerating: snap.isGenerating, showThinking: snap.showThinking)
                 } else {
                     self.pushFullState(
                         messages: snap.messages,
                         isGenerating: snap.isGenerating,
                         theme: snap.theme,
-                        fontSize: snap.fontSize
+                        fontSize: snap.fontSize,
+                        showThinking: snap.showThinking
                     )
                 }
             }
@@ -229,31 +244,34 @@ struct ChatWebView: NSViewRepresentable {
             }
         }
 
-        private func pushDeltaLastMessage(_ message: ChatMessage, isGenerating: Bool) {
+        private func pushDeltaLastMessage(_ message: ChatMessage, isGenerating: Bool, showThinking: Bool) {
             guard let webView else { return }
             struct DeltaPayload: Encodable {
                 let message: ChatMessage
                 let isGenerating: Bool
+                let showThinking: Bool
             }
-            guard let data = try? JSONEncoder().encode(DeltaPayload(message: message, isGenerating: isGenerating)),
+            guard let data = try? JSONEncoder().encode(DeltaPayload(message: message, isGenerating: isGenerating, showThinking: showThinking)),
                   let json = String(data: data, encoding: .utf8)
             else { return }
             webView.evaluateJavaScript("window.patchLastMessage(\(json));", completionHandler: nil)
         }
 
-        private func pushFullState(messages: [ChatMessage], isGenerating: Bool, theme: String, fontSize: Int) {
+        private func pushFullState(messages: [ChatMessage], isGenerating: Bool, theme: String, fontSize: Int, showThinking: Bool) {
             guard let webView else { return }
             struct Payload: Encodable {
                 let messages: [ChatMessage]
                 let isGenerating: Bool
                 let theme: String
                 let fontSize: Int
+                let showThinking: Bool
             }
             let payload = Payload(
                 messages: messages,
                 isGenerating: isGenerating,
                 theme: theme,
-                fontSize: fontSize
+                fontSize: fontSize,
+                showThinking: showThinking
             )
             guard let data = try? JSONEncoder().encode(payload),
                   let json = String(data: data, encoding: .utf8)
@@ -262,6 +280,7 @@ struct ChatWebView: NSViewRepresentable {
             lastSyncedMessageIds = messages.map(\.id)
             lastSyncedTheme = theme
             lastSyncedFontSize = fontSize
+            lastSyncedShowThinking = showThinking
             webView.evaluateJavaScript("window.renderState(\(json));", completionHandler: nil)
         }
     }

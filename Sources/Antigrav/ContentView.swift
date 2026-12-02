@@ -342,7 +342,7 @@ struct ContentView: View {
                                                     Label("删除会话", systemImage: "trash")
                                                 }
                                             }
-                                            .padding(.leading, 12)
+                                            .padding(.leading, 2)
                                     }
                                 }
                             }
@@ -382,20 +382,23 @@ struct ContentView: View {
     private func sessionRow(_ item: SessionSummary) -> some View {
         let isActive = item.id == vm.activeSessionId
         let isRunning = vm.runningSessionIds.contains(item.id)
-        return HStack(spacing: 7) {
-            if isRunning {
-                ProgressView()
-                    .controlSize(.mini)
-                    .scaleEffect(0.72)
-                    .frame(width: 13, height: 13)
+        return HStack(spacing: 6) {
+            ZStack {
+                if isRunning {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .scaleEffect(0.72)
+                }
             }
+            .frame(width: 14, height: 14)
+
             VStack(alignment: .leading, spacing: 2) {
                 Text(vm.displayTitle(for: item))
                     .font(.system(size: 13, weight: isActive ? .medium : .regular))
                     .foregroundStyle(isActive ? Color.primary : Color.primary.opacity(0.86))
                     .lineLimit(1)
                 if let dt = item.updatedAt {
-                    Text(dt, style: .relative)
+                    Text(formatSessionTime(dt))
                         .font(.system(size: 11))
                         .foregroundStyle(.tertiary)
                 }
@@ -403,7 +406,8 @@ struct ContentView: View {
             Spacer(minLength: 0)
         }
         .padding(.vertical, 4)
-        .padding(.horizontal, 7)
+        .padding(.leading, 4)
+        .padding(.trailing, 7)
         .background(
             isActive ? Color.primary.opacity(effectiveTheme == .dark ? 0.11 : 0.075) : Color.clear,
             in: RoundedRectangle(cornerRadius: 7, style: .continuous)
@@ -447,6 +451,7 @@ struct ContentView: View {
                     isGenerating: vm.isGenerating,
                     theme: effectiveTheme,
                     fontSize: vm.fontSize,
+                    showThinking: vm.showThinking,
                     onRegenerate: { vm.regenerateLastTurn() }
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -542,7 +547,7 @@ struct ContentView: View {
                         .font(.system(size: 12))
                         .lineLimit(1)
                     Spacer()
-                    Button("立即发送") {
+                    Button("立即发送 (⏎)") {
                         vm.sendQueuedNow(item.id)
                     }
                     .buttonStyle(.bordered)
@@ -910,28 +915,18 @@ struct ContentView: View {
                 }
             }
 
-            // Text input area (harmonized typography with conversation stream)
+            // Text input area (harmonized typography + native IME-safe placeholder)
             let composerFontSize = CGFloat(min(max(vm.fontSize, 13), 18))
-            ZStack(alignment: .topLeading) {
-                if vm.draftText.isEmpty {
-                    Text("输入问题（Enter 发送 · / 命令 · @ 引用文件 · ⌘K 快速切换 · ⌘V 粘贴截图）…")
-                        .font(.system(size: composerFontSize))
-                        .foregroundStyle(.tertiary)
-                        .padding(.top, 5)
-                        .padding(.leading, 6)
-                        .allowsHitTesting(false)
-                }
-                ComposerTextView(
-                    text: $vm.draftText,
-                    placeholder: "",
-                    fontSize: composerFontSize,
-                    onSubmit: { vm.sendMessage() },
-                    onPasteImage: { vm.pasteImageFromClipboard() },
-                    onDropImageURLs: { urls in vm.attachURLs(urls) },
-                    onDropNSImage: { img in vm.attachNSImage(img) }
-                )
-                .frame(minHeight: 28, maxHeight: 96)
-            }
+            ComposerTextView(
+                text: $vm.draftText,
+                placeholder: "输入问题（Enter 发送 · / 命令 · @ 引用文件 · ⌘K 快速切换 · ⌘V 粘贴截图）…",
+                fontSize: composerFontSize,
+                onSubmit: { vm.sendMessage() },
+                onPasteImage: { vm.pasteImageFromClipboard() },
+                onDropImageURLs: { urls in vm.attachURLs(urls) },
+                onDropNSImage: { img in vm.attachNSImage(img) }
+            )
+            .frame(minHeight: 28, maxHeight: 96)
 
             // Bottom native control strip
             HStack(spacing: 8) {

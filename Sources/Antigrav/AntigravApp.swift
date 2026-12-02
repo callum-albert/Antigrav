@@ -111,6 +111,10 @@ struct AntigravApp: App {
                     vm.fontSize = 15
                 }
                 .keyboardShortcut("0", modifiers: .command)
+
+                Divider()
+
+                Toggle("显示 AI 思考过程", isOn: $vm.showThinking)
             }
         }
 

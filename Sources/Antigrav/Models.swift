@@ -241,3 +241,30 @@ enum SessionScope: String, CaseIterable, Identifiable {
     case all = "全部会话"
     var id: String { rawValue }
 }
+
+/// Calm, non-ticking relative timestamp formatted like native macOS Mail / Notes / Messages.
+func formatSessionTime(_ date: Date) -> String {
+    let now = Date()
+    let diff = now.timeIntervalSince(date)
+    if diff < 60 { return "刚刚" }
+    if diff < 3600 {
+        let mins = max(1, Int(diff / 60))
+        return "\(mins) 分钟前"
+    }
+    let cal = Calendar.current
+    if cal.isDateInToday(date) {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"
+        return f.string(from: date)
+    }
+    if cal.isDateInYesterday(date) {
+        return "昨天"
+    }
+    let f = DateFormatter()
+    if cal.component(.year, from: date) == cal.component(.year, from: now) {
+        f.dateFormat = "M月d日"
+    } else {
+        f.dateFormat = "yyyy/M/d"
+    }
+    return f.string(from: date)
+}
