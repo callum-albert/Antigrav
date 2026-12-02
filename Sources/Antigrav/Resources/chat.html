@@ -126,7 +126,7 @@
       width: 100%;
       max-width: 1360px;
       margin: 0 auto;
-      padding: 18px 34px 176px;
+      padding: 18px 34px 176px 46px;
       display: flex;
       flex-direction: column;
       gap: 18px;
@@ -531,6 +531,88 @@
       40% { opacity: 0.95; transform: scale(1.05); }
     }
 
+    /* Left-edge vertical conversation turn dot navigator */
+    #turnRail {
+      position: fixed;
+      left: 12px;
+      top: 50%;
+      transform: translateY(-50%);
+      z-index: 75;
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+      padding: 6px 3px;
+      max-height: 62vh;
+      overflow-y: auto;
+      scrollbar-width: none;
+    }
+    #turnRail::-webkit-scrollbar { display: none; }
+    #turnRail.visible { display: flex; }
+    .turn-dot-btn {
+      width: 20px;
+      height: 18px;
+      padding: 0;
+      border: none;
+      background: transparent;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .turn-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: rgba(128, 128, 134, 0.28);
+      transition: transform 0.16s ease, background-color 0.16s ease;
+    }
+    .turn-dot-btn:hover .turn-dot {
+      background: rgba(128, 128, 134, 0.62);
+      transform: scale(1.22);
+    }
+    .turn-dot-btn.active .turn-dot {
+      background: rgba(96, 96, 102, 0.88);
+      transform: scale(1.12);
+    }
+    html[data-theme="dark"] .turn-dot { background: rgba(200, 200, 210, 0.24); }
+    html[data-theme="dark"] .turn-dot-btn:hover .turn-dot { background: rgba(220, 220, 230, 0.56); }
+    html[data-theme="dark"] .turn-dot-btn.active .turn-dot { background: rgba(235, 235, 245, 0.88); }
+    @media (prefers-color-scheme: dark) {
+      html[data-theme="system"] .turn-dot { background: rgba(200, 200, 210, 0.24); }
+      html[data-theme="system"] .turn-dot-btn:hover .turn-dot { background: rgba(220, 220, 230, 0.56); }
+      html[data-theme="system"] .turn-dot-btn.active .turn-dot { background: rgba(235, 235, 245, 0.88); }
+    }
+
+    #turnTooltip {
+      position: fixed;
+      left: 38px;
+      z-index: 85;
+      max-width: 280px;
+      padding: 5px 11px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--glass-bg);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      color: var(--text);
+      font-size: 12px;
+      line-height: 1.4;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+      pointer-events: none;
+      opacity: 0;
+      transform: translateX(-4px);
+      transition: opacity 0.14s ease, transform 0.14s ease;
+    }
+    #turnTooltip.visible {
+      opacity: 1;
+      transform: translateX(0);
+    }
+
     #scrollBottomBtn {
       position: fixed;
       right: 24px;
@@ -588,6 +670,8 @@
       <p>原生 macOS 27 · 增量渲染 Markdown、LaTeX 公式、Mermaid 图表与代码 Diff</p>
     </div>
   </div>
+  <nav id="turnRail" aria-label="对话轮次导航"></nav>
+  <div id="turnTooltip"></div>
   <button id="scrollBottomBtn" title="回到底部">↓ 回到底部</button>
   <div id="lightbox"><img id="lightboxImg" alt="preview" /></div>
 
@@ -596,6 +680,8 @@
     const lightbox = document.getElementById("lightbox");
     const lightboxImg = document.getElementById("lightboxImg");
     const scrollBtn = document.getElementById("scrollBottomBtn");
+    const turnRail = document.getElementById("turnRail");
+    const turnTooltip = document.getElementById("turnTooltip");
 
     lightbox.addEventListener("click", () => lightbox.classList.remove("open"));
     document.addEventListener("keydown", (e) => {
@@ -609,6 +695,77 @@
       return window.innerHeight + window.scrollY >= document.body.scrollHeight - 150;
     }
 
+    let turnItems = []; // [{ id, el, label }]
+    let lastTurnSig = "";
+
+    function rebuildTurnRail() {
+      const userEls = Array.from(root.querySelectorAll(".msg.user"));
+      const sig = userEls.map((el) => el.dataset.msgId || "").join("|");
+      if (sig === lastTurnSig) {
+        updateActiveTurnDot();
+        return;
+      }
+      lastTurnSig = sig;
+      turnItems = [];
+      turnRail.innerHTML = "";
+      turnTooltip.classList.remove("visible");
+
+      if (userEls.length < 2) {
+        turnRail.classList.remove("visible");
+        return;
+      }
+
+      userEls.forEach((el, idx) => {
+        const rawText = (el.textContent || "").replace(/\s+/g, " ").trim();
+        const preview = rawText ? (rawText.length > 36 ? rawText.slice(0, 36) + "…" : rawText) : `第 ${idx + 1} 轮对话`;
+        const label = `${idx + 1}. ${preview}`;
+
+        const btn = document.createElement("button");
+        btn.className = "turn-dot-btn";
+        btn.type = "button";
+        btn.innerHTML = `<span class="turn-dot"></span>`;
+        btn.addEventListener("click", () => {
+          el.scrollIntoView({ behavior: "smooth", block: "start" });
+        });
+        btn.addEventListener("mouseenter", () => {
+          const rect = btn.getBoundingClientRect();
+          turnTooltip.textContent = label;
+          turnTooltip.style.top = `${Math.round(rect.top + rect.height / 2 - 14)}px`;
+          turnTooltip.classList.add("visible");
+        });
+        btn.addEventListener("mouseleave", () => {
+          turnTooltip.classList.remove("visible");
+        });
+
+        turnRail.appendChild(btn);
+        turnItems.push({ el, btn });
+      });
+
+      turnRail.classList.add("visible");
+      updateActiveTurnDot();
+    }
+
+    function updateActiveTurnDot() {
+      if (!turnItems.length) return;
+      const anchorY = Math.min(window.innerHeight * 0.34, 240);
+      let activeIdx = 0;
+      for (let i = 0; i < turnItems.length; i++) {
+        const rect = turnItems[i].el.getBoundingClientRect();
+        if (rect.top <= anchorY) {
+          activeIdx = i;
+        } else {
+          break;
+        }
+      }
+      // If scrolled all the way to bottom, highlight the last turn
+      if (isNearBottom()) {
+        activeIdx = turnItems.length - 1;
+      }
+      for (let i = 0; i < turnItems.length; i++) {
+        turnItems[i].btn.classList.toggle("active", i === activeIdx);
+      }
+    }
+
     let scrollCheckRaf = 0;
     window.addEventListener("scroll", () => {
       if (scrollCheckRaf) return;
@@ -616,6 +773,7 @@
         scrollCheckRaf = 0;
         const hasOverflow = document.body.scrollHeight > window.innerHeight + 220;
         scrollBtn.classList.toggle("visible", hasOverflow && !isNearBottom());
+        updateActiveTurnDot();
       });
     }, { passive: true });
 
@@ -1099,6 +1257,7 @@
             <p>原生 macOS 27 · 增量渲染 Markdown、LaTeX 公式、Mermaid 图表与代码 Diff</p>
           </div>`;
         scrollBtn.classList.remove("visible");
+        rebuildTurnRail();
         return;
       }
 
@@ -1150,6 +1309,7 @@
       if (stick) {
         window.scrollTo({ top: document.body.scrollHeight, behavior: "auto" });
       }
+      rebuildTurnRail();
     };
   </script>
 </body>
