@@ -636,20 +636,6 @@ struct ContentView: View {
                 .fixedSize()
                 .help("当前工作区：\(vm.workspacePath)")
 
-                if vm.isGenerating {
-                    HStack(spacing: 5) {
-                        ProgressView()
-                            .controlSize(.mini)
-                            .scaleEffect(0.75)
-                            .frame(width: 12, height: 12)
-                        Text(String(format: "%.1fs", vm.liveElapsedSeconds))
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .liquidGlassCapsule()
-                }
                 Spacer()
                 SidebarToolbarIconButton(
                     systemName: vm.documentPanelVisible ? "sidebar.right" : "doc.text.magnifyingglass",

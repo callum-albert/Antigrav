@@ -189,6 +189,35 @@
       color: var(--muted);
       margin-bottom: 4px;
     }
+    .msg-model-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+    .msg-timer {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 10.5px;
+      font-weight: 500;
+      font-variant-numeric: tabular-nums;
+      color: var(--muted);
+      padding: 1.5px 7px;
+      border-radius: 999px;
+      background: var(--tokcost-bg);
+    }
+    .msg-timer-spin {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      border: 1.5px solid var(--border);
+      border-top-color: var(--accent);
+      animation: msg-spin 0.8s linear infinite;
+    }
+    @keyframes msg-spin {
+      to { transform: rotate(360deg); }
+    }
     .msg-actions {
       display: inline-flex;
       align-items: center;
@@ -828,13 +857,13 @@
 
     function formatElapsed(sec) {
       if (typeof sec !== "number" || !isFinite(sec) || sec <= 0) return "";
-      if (sec < 60) return `耗时 ${sec.toFixed(1)}s`;
+      if (sec < 60) return `${sec.toFixed(1)}s`;
       const m = Math.floor(sec / 60);
       const s = Math.round(sec % 60);
-      return `耗时 ${m}m ${s}s`;
+      return `${m}m ${s}s`;
     }
 
-    function renderTokcostPillHtml(lastTokcostLine, elapsedSeconds) {
+    function renderTokcostPillHtml(lastTokcostLine) {
       const parts = [];
       if (lastTokcostLine) {
         const segs = lastTokcostLine.split("·").map((s) => s.trim()).filter(Boolean);
@@ -847,8 +876,6 @@
           if (cleanText) parts.push(`<span class="${cls}">${escapeHtml(cleanText)}</span>`);
         }
       }
-      const timeStr = formatElapsed(elapsedSeconds);
-      if (timeStr) parts.push(`<span class="tc-time">${escapeHtml(timeStr)}</span>`);
       return parts.length ? parts.join(`<span class="tc-sep">·</span>`) : "";
     }
 
@@ -1091,7 +1118,37 @@
       const hdr = document.createElement("div");
       hdr.className = "msg-header";
       const modelLabel = (m.modelName && m.modelName.trim()) ? m.modelName.trim() : "Antigravity";
-      hdr.innerHTML = `<span>${escapeHtml(modelLabel)}</span>`;
+      const modelGroup = document.createElement("div");
+      modelGroup.className = "msg-model-group";
+      const modelSpan = document.createElement("span");
+      modelSpan.textContent = modelLabel;
+      modelGroup.appendChild(modelSpan);
+
+      if (isLiveTurn) {
+        if (!liveTurnStartTimes.has(m.id)) {
+          const seedMs = (typeof m.elapsedSeconds === "number" && m.elapsedSeconds > 0)
+            ? m.elapsedSeconds * 1000
+            : 0;
+          liveTurnStartTimes.set(m.id, Date.now() - seedMs);
+        }
+        const timerSpan = document.createElement("span");
+        timerSpan.className = "msg-timer live";
+        timerSpan.dataset.msgId = m.id;
+        const sec = Math.max(0, (Date.now() - liveTurnStartTimes.get(m.id)) / 1000);
+        timerSpan.innerHTML = `<span class="msg-timer-spin"></span><span class="timer-val">${sec.toFixed(1)}s</span>`;
+        modelGroup.appendChild(timerSpan);
+        ensureLiveTimerLoop();
+      } else {
+        liveTurnStartTimes.delete(m.id);
+        const doneTime = formatElapsed(m.elapsedSeconds);
+        if (doneTime) {
+          const timerSpan = document.createElement("span");
+          timerSpan.className = "msg-timer";
+          timerSpan.textContent = doneTime;
+          modelGroup.appendChild(timerSpan);
+        }
+      }
+      hdr.appendChild(modelGroup);
       const actions = document.createElement("div");
       actions.className = "msg-actions";
       if (isLastAssistant && !isLiveTurn) {
@@ -1177,15 +1234,17 @@
         el.appendChild(wrap);
       }
 
-      const lastTokcost = tokcostLines.length ? tokcostLines[tokcostLines.length - 1] : "";
-      const pillHtml = renderTokcostPillHtml(lastTokcost, m.elapsedSeconds);
-      if (pillHtml) {
-        const pillWrap = document.createElement("div");
-        const pill = document.createElement("span");
-        pill.className = "tokcost-pill";
-        pill.innerHTML = pillHtml;
-        pillWrap.appendChild(pill);
-        el.appendChild(pillWrap);
+      if (!isLiveTurn) {
+        const lastTokcost = tokcostLines.length ? tokcostLines[tokcostLines.length - 1] : "";
+        const pillHtml = renderTokcostPillHtml(lastTokcost);
+        if (pillHtml) {
+          const pillWrap = document.createElement("div");
+          const pill = document.createElement("span");
+          pill.className = "tokcost-pill";
+          pill.innerHTML = pillHtml;
+          pillWrap.appendChild(pill);
+          el.appendChild(pillWrap);
+        }
       }
 
       return el;
@@ -1194,6 +1253,27 @@
     // Incremental Keyed State
     const msgNodes = new Map();
     const msgSigs = new Map();
+    const liveTurnStartTimes = new Map();
+    let liveTimerIntervalId = 0;
+
+    function ensureLiveTimerLoop() {
+      if (liveTimerIntervalId) return;
+      liveTimerIntervalId = setInterval(() => {
+        const activeSpans = document.querySelectorAll(".msg-timer.live[data-msg-id]");
+        if (!activeSpans.length) {
+          clearInterval(liveTimerIntervalId);
+          liveTimerIntervalId = 0;
+          return;
+        }
+        const now = Date.now();
+        for (const span of activeSpans) {
+          const start = liveTurnStartTimes.get(span.dataset.msgId);
+          if (!start) continue;
+          const val = span.querySelector(".timer-val");
+          if (val) val.textContent = `${Math.max(0, (now - start) / 1000).toFixed(1)}s`;
+        }
+      }, 100);
+    }
     let currentMermaidDark = null;
     let lastMsgCount = 0;
     let pendingDelta = null;

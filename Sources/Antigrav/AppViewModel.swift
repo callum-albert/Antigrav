@@ -67,6 +67,7 @@ final class AppViewModel: ObservableObject {
     @Published var renderTick: Int = 0
     @Published var runningSessionIds: Set<String> = []
     @Published var liveElapsedSeconds: Double = 0
+    private var cancelPendingSessionIds: Set<String> = []
 
     var isGenerating: Bool {
         guard let sid = activeSessionId else { return false }
@@ -1192,7 +1193,62 @@ final class AppViewModel: ObservableObject {
 
     func cancelGeneration() {
         guard let sid = activeSessionId else { return }
+        pendingPermission = nil
         client.cancelPrompt(sessionId: sid)
+
+        // If user already requested cancel once and ACP still hasn't replied, force-recover immediately.
+        if cancelPendingSessionIds.contains(sid) {
+            finalizeTurn(for: sid, usage: nil, sendNotification: false)
+            return
+        }
+
+        cancelPendingSessionIds.insert(sid)
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            guard let self,
+                  self.cancelPendingSessionIds.contains(sid),
+                  self.runningSessionIds.contains(sid) else { return }
+            self.finalizeTurn(for: sid, usage: nil, sendNotification: false)
+        }
+    }
+
+    private func finalizeTurn(for targetSid: String, usage: TurnUsage?, sendNotification: Bool) {
+        let wasRunning = runningSessionIds.remove(targetSid) != nil
+        cancelPendingSessionIds.remove(targetSid)
+        let hadTimer = turnStartTimesBySession[targetSid] != nil
+        guard wasRunning || hadTimer else { return }
+
+        if let usage, targetSid == activeSessionId {
+            sessionInputTokens += usage.inputTokens
+            sessionCachedTokens += usage.cachedReadTokens
+            sessionOutputTokens += usage.outputTokens
+            sessionThoughtTokens += usage.thoughtTokens
+            sessionTotalTokens += usage.totalTokens
+        }
+        let elapsed = stopLiveTurnTimer(for: targetSid)
+        mutateMessages(for: targetSid, bumpRender: true) { list in
+            if let last = list.last,
+               last.role == "assistant",
+               last.markdown.isEmpty,
+               last.thinking.isEmpty,
+               last.tools.isEmpty {
+                list.removeLast()
+            } else if let elapsed,
+                      let lastIdx = list.indices.last,
+                      list[lastIdx].role == "assistant" {
+                list[lastIdx].elapsedSeconds = elapsed
+                let ordinal = list.prefix(lastIdx).filter { $0.role == "assistant" }.count
+                savedTurnTimings[timingKey(sessionId: targetSid, assistantOrdinal: ordinal)] = elapsed
+                UserDefaults.standard.set(savedTurnTimings, forKey: "antigrav.turnTimings")
+            }
+        }
+        if sendNotification {
+            let finishedTitle = sessions.first(where: { $0.id == targetSid }).map { displayTitle(for: $0) }
+                ?? (targetSid == activeSessionId ? activeSessionTitle : "对话")
+            sendCompletionNotification(sessionTitle: finishedTitle, elapsed: elapsed)
+        }
+        refreshSessions()
+        flushNextQueuedMessage(for: targetSid)
     }
 
     func selectConfig(configId: String, value: String, persist: Bool = true) {
@@ -1579,36 +1635,7 @@ final class AppViewModel: ObservableObject {
                 return
             }
             let targetSid = sid.isEmpty ? (activeSessionId ?? "") : sid
-            runningSessionIds.remove(targetSid)
-            if let usage, targetSid == activeSessionId {
-                sessionInputTokens += usage.inputTokens
-                sessionCachedTokens += usage.cachedReadTokens
-                sessionOutputTokens += usage.outputTokens
-                sessionThoughtTokens += usage.thoughtTokens
-                sessionTotalTokens += usage.totalTokens
-            }
-            let elapsed = stopLiveTurnTimer(for: targetSid)
-            mutateMessages(for: targetSid, bumpRender: true) { list in
-                if let last = list.last,
-                   last.role == "assistant",
-                   last.markdown.isEmpty,
-                   last.thinking.isEmpty,
-                   last.tools.isEmpty {
-                    list.removeLast()
-                } else if let elapsed,
-                          let lastIdx = list.indices.last,
-                          list[lastIdx].role == "assistant" {
-                    list[lastIdx].elapsedSeconds = elapsed
-                    let ordinal = list.prefix(lastIdx).filter { $0.role == "assistant" }.count
-                    savedTurnTimings[timingKey(sessionId: targetSid, assistantOrdinal: ordinal)] = elapsed
-                    UserDefaults.standard.set(savedTurnTimings, forKey: "antigrav.turnTimings")
-                }
-            }
-            let finishedTitle = sessions.first(where: { $0.id == targetSid }).map { displayTitle(for: $0) }
-                ?? (targetSid == activeSessionId ? activeSessionTitle : "对话")
-            sendCompletionNotification(sessionTitle: finishedTitle, elapsed: elapsed)
-            refreshSessions()
-            flushNextQueuedMessage(for: targetSid)
+            finalizeTurn(for: targetSid, usage: usage, sendNotification: true)
 
         case .permissionRequested(let req):
             pendingPermission = req
