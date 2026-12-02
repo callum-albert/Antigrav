@@ -66,6 +66,7 @@ struct ContentView: View {
     @ObservedObject var updater: UpdateManager
     @Environment(\.colorScheme) private var systemColorScheme
     @StateObject private var dividerState = SidebarDividerState()
+    @StateObject private var peekState = SidebarPeekState()
 
     private let minSidebarWidth: CGFloat = 200
     private let maxSidebarWidth: CGFloat = 440
@@ -86,7 +87,7 @@ struct ContentView: View {
         ZStack(alignment: .topLeading) {
             HStack(spacing: 0) {
                 if vm.sidebarVisible {
-                    sidebarView
+                    sidebarView(isPeek: false)
                         .frame(width: clampedSidebarWidth)
                         .clipped()
                         .ignoresSafeArea(.container, edges: .top)
@@ -103,10 +104,40 @@ struct ContentView: View {
             }
 
             if !vm.sidebarVisible {
+                // Arc-style left-edge hover trigger strip (below traffic lights)
+                Color.clear
+                    .frame(width: 10)
+                    .frame(maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                    .padding(.top, 38)
+                    .ignoresSafeArea(.container, edges: .top)
+                    .onHover { hovering in
+                        peekState.setTriggerHovered(hovering)
+                    }
+
+                // Arc-style floating Liquid Glass peek sidebar
+                if peekState.isPeeking {
+                    sidebarView(isPeek: true)
+                        .frame(width: clampedSidebarWidth)
+                        .frame(maxHeight: .infinity)
+                        .liquidGlassSurface(cornerRadius: 14)
+                        .shadow(color: .black.opacity(effectiveTheme == .dark ? 0.42 : 0.16), radius: 22, x: 4, y: 6)
+                        .padding(.top, 42)
+                        .padding(.leading, 8)
+                        .padding(.bottom, 8)
+                        .ignoresSafeArea(.container, edges: .top)
+                        .onHover { hovering in
+                            peekState.setPanelHovered(hovering)
+                        }
+                        .transition(.move(edge: .leading).combined(with: .opacity))
+                        .zIndex(5)
+                }
+
                 SidebarToolbarIconButton(
                     systemName: "sidebar.left",
                     helpText: "显示侧边栏 (⌘S)"
                 ) {
+                    peekState.dismissImmediately()
                     vm.toggleSidebar()
                 }
                 .padding(.horizontal, 2)
@@ -114,6 +145,12 @@ struct ContentView: View {
                 .padding(.leading, 78)
                 .padding(.top, 6)
                 .ignoresSafeArea(.container, edges: .top)
+                .zIndex(6)
+            }
+        }
+        .onChange(of: vm.sidebarVisible) { _, visible in
+            if visible {
+                peekState.dismissImmediately()
             }
         }
         .background(windowShellBackground.ignoresSafeArea(.all))
@@ -230,11 +267,18 @@ struct ContentView: View {
             .zIndex(2)
     }
 
-    private var sidebarView: some View {
+    private func sidebarView(isPeek: Bool) -> some View {
         VStack(spacing: 0) {
-            // Native titlebar-aligned Liquid Glass toolbar cluster (same horizontal axis as macOS traffic lights)
+            // Native titlebar-aligned Liquid Glass toolbar cluster
             HStack(spacing: 0) {
-                Spacer(minLength: 74)
+                if isPeek {
+                    Text("会话")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                } else {
+                    Spacer(minLength: 74)
+                }
                 HStack(spacing: 2) {
                     SidebarToolbarIconButton(
                         systemName: "folder.badge.plus",
@@ -243,9 +287,10 @@ struct ContentView: View {
                         vm.chooseWorkspace()
                     }
                     SidebarToolbarIconButton(
-                        systemName: "sidebar.left",
-                        helpText: "隐藏侧边栏 (⌘S)"
+                        systemName: isPeek ? "pin" : "sidebar.left",
+                        helpText: isPeek ? "固定显示侧边栏 (⌘S)" : "隐藏侧边栏 (⌘S)"
                     ) {
+                        peekState.dismissImmediately()
                         vm.toggleSidebar()
                     }
                 }
@@ -1237,6 +1282,66 @@ private struct SidebarVibrancyBackground: NSViewRepresentable {
 private final class SidebarDividerState: ObservableObject {
     @Published var dragStartWidth: CGFloat? = nil
     @Published var isHovered: Bool = false
+}
+
+@MainActor
+private final class SidebarPeekState: ObservableObject {
+    @Published var isPeeking: Bool = false
+    private var isTriggerHovered: Bool = false
+    private var isPanelHovered: Bool = false
+    private var hideWork: DispatchWorkItem?
+
+    func setTriggerHovered(_ hovered: Bool) {
+        isTriggerHovered = hovered
+        if hovered {
+            hideWork?.cancel()
+            hideWork = nil
+            if !isPeeking {
+                withAnimation(.easeOut(duration: 0.20)) {
+                    isPeeking = true
+                }
+            }
+        } else {
+            scheduleHideIfNeeded()
+        }
+    }
+
+    func setPanelHovered(_ hovered: Bool) {
+        isPanelHovered = hovered
+        if hovered {
+            hideWork?.cancel()
+            hideWork = nil
+        } else {
+            scheduleHideIfNeeded()
+        }
+    }
+
+    func dismissImmediately() {
+        hideWork?.cancel()
+        hideWork = nil
+        isTriggerHovered = false
+        isPanelHovered = false
+        if isPeeking {
+            withAnimation(.easeIn(duration: 0.16)) {
+                isPeeking = false
+            }
+        }
+    }
+
+    private func scheduleHideIfNeeded() {
+        guard !isTriggerHovered && !isPanelHovered else { return }
+        hideWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, !self.isTriggerHovered && !self.isPanelHovered else { return }
+                withAnimation(.easeIn(duration: 0.18)) {
+                    self.isPeeking = false
+                }
+            }
+        }
+        hideWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: work)
+    }
 }
 
 private final class HoverState: ObservableObject {
