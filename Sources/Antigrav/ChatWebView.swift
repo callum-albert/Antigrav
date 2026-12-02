@@ -63,6 +63,7 @@ struct ChatWebView: NSViewRepresentable {
     let fontSize: Int
     let showThinking: Bool
     var onRegenerate: (() -> Void)? = nil
+    var onPreviewImage: ((NSImage) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -80,6 +81,7 @@ struct ChatWebView: NSViewRepresentable {
 
         context.coordinator.webView = webView
         context.coordinator.onRegenerate = onRegenerate
+        context.coordinator.onPreviewImage = onPreviewImage
 
         let htmlURL = Bundle.main.url(forResource: "chat", withExtension: "html")
             ?? Bundle.module.url(forResource: "chat", withExtension: "html")
@@ -91,6 +93,7 @@ struct ChatWebView: NSViewRepresentable {
 
     func updateNSView(_ webView: WKWebView, context: Context) {
         context.coordinator.onRegenerate = onRegenerate
+        context.coordinator.onPreviewImage = onPreviewImage
         context.coordinator.syncIfNeeded(
             messages: messages,
             renderTick: renderTick,
@@ -104,6 +107,7 @@ struct ChatWebView: NSViewRepresentable {
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         weak var webView: WKWebView?
         var onRegenerate: (() -> Void)?
+        var onPreviewImage: ((NSImage) -> Void)?
 
         private var isLoaded = false
         private var pendingWork: DispatchWorkItem?
@@ -177,8 +181,33 @@ struct ChatWebView: NSViewRepresentable {
                 }
             case "regenerate":
                 onRegenerate?()
+            case "previewImage":
+                if let src = body["src"] as? String {
+                    handlePreviewImage(src)
+                }
             default:
                 break
+            }
+        }
+
+        private func handlePreviewImage(_ src: String) {
+            if src.hasPrefix("data:"),
+               let comma = src.firstIndex(of: ",") {
+                let b64 = String(src[src.index(after: comma)...])
+                if let data = Data(base64Encoded: b64), let img = NSImage(data: data) {
+                    onPreviewImage?(img)
+                }
+                return
+            }
+            if src.hasPrefix("antigravlocal://"),
+               let comps = URLComponents(string: src),
+               let rawPath = comps.queryItems?.first(where: { $0.name == "path" })?.value {
+                let path = rawPath.hasPrefix("file://")
+                    ? (URL(string: rawPath)?.path ?? rawPath)
+                    : (rawPath.removingPercentEncoding ?? rawPath)
+                if let img = NSImage(contentsOfFile: path) {
+                    onPreviewImage?(img)
+                }
             }
         }
 

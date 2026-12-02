@@ -88,6 +88,7 @@ struct ContentView: View {
                 if vm.sidebarVisible {
                     sidebarView
                         .frame(width: clampedSidebarWidth)
+                        .clipped()
                         .ignoresSafeArea(.container, edges: .top)
                         .transition(.move(edge: .leading).combined(with: .opacity))
 
@@ -96,6 +97,7 @@ struct ContentView: View {
                 }
 
                 detailView
+                    .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
                     .background(themeBaseColor.ignoresSafeArea(.all))
                     .ignoresSafeArea(.container, edges: .top)
             }
@@ -452,7 +454,8 @@ struct ContentView: View {
                     theme: effectiveTheme,
                     fontSize: vm.fontSize,
                     showThinking: vm.showThinking,
-                    onRegenerate: { vm.regenerateLastTurn() }
+                    onRegenerate: { vm.regenerateLastTurn() },
+                    onPreviewImage: { img in vm.previewImage = img }
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -516,7 +519,7 @@ struct ContentView: View {
                     }
                     composerCard
                 }
-                .frame(maxWidth: 840)
+                .frame(minWidth: 0, maxWidth: 840)
                 .padding(.horizontal, 20)
                 .padding(.bottom, 12)
             }

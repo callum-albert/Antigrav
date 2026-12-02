@@ -776,6 +776,16 @@
       });
     }, { passive: true });
 
+    function openImagePreview(src) {
+      if (!src) return;
+      if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.antigrav) {
+        postNative({ action: "previewImage", src });
+      } else {
+        lightboxImg.src = src;
+        lightbox.classList.add("open");
+      }
+    }
+
     function postNative(payload) {
       if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.antigrav) {
         window.webkit.messageHandlers.antigrav.postMessage(payload);
@@ -918,11 +928,10 @@
         wrap.appendChild(pre);
       });
 
-      // Clickable images -> lightbox
+      // Clickable images -> native full-window lightbox
       body.querySelectorAll("img").forEach((img) => {
         img.addEventListener("click", () => {
-          lightboxImg.src = img.src;
-          lightbox.classList.add("open");
+          openImagePreview(img.src);
         });
       });
 
@@ -1067,8 +1076,7 @@
             img.src = resolveImageSrc(raw);
             img.alt = "image";
             img.addEventListener("click", () => {
-              lightboxImg.src = img.src;
-              lightbox.classList.add("open");
+              openImagePreview(img.src);
             });
             wrap.appendChild(img);
           }
