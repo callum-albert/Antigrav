@@ -82,6 +82,7 @@ final class SmartComposerNSTextView: NSTextView {
 struct ComposerTextView: NSViewRepresentable {
     @Binding var text: String
     var placeholder: String
+    var fontSize: CGFloat = 14.5
     var onSubmit: () -> Void
     var onPasteImage: () -> Bool
     var onDropImageURLs: ([URL]) -> Bool
@@ -89,6 +90,16 @@ struct ComposerTextView: NSViewRepresentable {
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
+    }
+
+    private func makeTypingAttributes() -> [NSAttributedString.Key: Any] {
+        let style = NSMutableParagraphStyle()
+        style.lineHeightMultiple = 1.32
+        return [
+            .font: NSFont.systemFont(ofSize: fontSize),
+            .foregroundColor: NSColor.labelColor,
+            .paragraphStyle: style,
+        ]
     }
 
     func makeNSView(context: Context) -> NSScrollView {
@@ -104,7 +115,8 @@ struct ComposerTextView: NSViewRepresentable {
         tv.isAutomaticDashSubstitutionEnabled = false
         tv.allowsUndo = true
         tv.drawsBackground = false
-        tv.font = NSFont.systemFont(ofSize: 13.5)
+        tv.font = NSFont.systemFont(ofSize: fontSize)
+        tv.typingAttributes = makeTypingAttributes()
         tv.textColor = .labelColor
         tv.insertionPointColor = .controlAccentColor
         tv.textContainerInset = NSSize(width: 2, height: 4)
@@ -130,6 +142,10 @@ struct ComposerTextView: NSViewRepresentable {
         tv.onPasteImage = onPasteImage
         tv.onDropImageURLs = onDropImageURLs
         tv.onDropNSImage = onDropNSImage
+        if tv.font?.pointSize != fontSize {
+            tv.font = NSFont.systemFont(ofSize: fontSize)
+            tv.typingAttributes = makeTypingAttributes()
+        }
         if tv.string != text && !tv.hasMarkedText() {
             tv.string = text
         }

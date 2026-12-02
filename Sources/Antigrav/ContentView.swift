@@ -381,36 +381,29 @@ struct ContentView: View {
 
     private func sessionRow(_ item: SessionSummary) -> some View {
         let isActive = item.id == vm.activeSessionId
+        let isRunning = vm.runningSessionIds.contains(item.id)
         return HStack(spacing: 7) {
-            if isActive && vm.isGenerating {
+            if isRunning {
                 ProgressView()
                     .controlSize(.mini)
-                    .scaleEffect(0.75)
-                    .frame(width: 12, height: 12)
+                    .scaleEffect(0.72)
+                    .frame(width: 13, height: 13)
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(vm.displayTitle(for: item))
-                    .font(.system(size: 12.5, weight: isActive ? .semibold : .regular))
+                    .font(.system(size: 13, weight: isActive ? .medium : .regular))
                     .foregroundStyle(isActive ? Color.primary : Color.primary.opacity(0.86))
                     .lineLimit(1)
                 if let dt = item.updatedAt {
                     Text(dt, style: .relative)
-                        .font(.system(size: 10))
+                        .font(.system(size: 11))
                         .foregroundStyle(.tertiary)
                 }
             }
             Spacer(minLength: 0)
-            if isActive && vm.isGenerating {
-                Text("运行中")
-                    .font(.system(size: 9.5, weight: .medium))
-                    .foregroundStyle(Color.orange)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1)
-                    .background(Color.orange.opacity(0.14), in: Capsule())
-            }
         }
         .padding(.vertical, 4)
-        .padding(.horizontal, 6)
+        .padding(.horizontal, 7)
         .background(
             isActive ? Color.primary.opacity(effectiveTheme == .dark ? 0.11 : 0.075) : Color.clear,
             in: RoundedRectangle(cornerRadius: 7, style: .continuous)
@@ -917,11 +910,12 @@ struct ContentView: View {
                 }
             }
 
-            // Text input area (compact by default)
+            // Text input area (harmonized typography with conversation stream)
+            let composerFontSize = CGFloat(min(max(vm.fontSize, 13), 18))
             ZStack(alignment: .topLeading) {
                 if vm.draftText.isEmpty {
                     Text("输入问题（Enter 发送 · / 命令 · @ 引用文件 · ⌘K 快速切换 · ⌘V 粘贴截图）…")
-                        .font(.system(size: 13.5))
+                        .font(.system(size: composerFontSize))
                         .foregroundStyle(.tertiary)
                         .padding(.top, 5)
                         .padding(.leading, 6)
@@ -930,12 +924,13 @@ struct ContentView: View {
                 ComposerTextView(
                     text: $vm.draftText,
                     placeholder: "",
+                    fontSize: composerFontSize,
                     onSubmit: { vm.sendMessage() },
                     onPasteImage: { vm.pasteImageFromClipboard() },
                     onDropImageURLs: { urls in vm.attachURLs(urls) },
                     onDropNSImage: { img in vm.attachNSImage(img) }
                 )
-                .frame(minHeight: 26, maxHeight: 84)
+                .frame(minHeight: 28, maxHeight: 96)
             }
 
             // Bottom native control strip
@@ -1214,9 +1209,9 @@ struct ContentView: View {
     private func controlPill(icon: String, text: String) -> some View {
         HStack(spacing: 4) {
             Image(systemName: icon)
-                .font(.system(size: 11))
+                .font(.system(size: 11.5))
             Text(text)
-                .font(.system(size: 11.5, weight: .medium))
+                .font(.system(size: 12, weight: .medium))
                 .lineLimit(1)
         }
         .foregroundStyle(.primary.opacity(0.85))
@@ -1300,11 +1295,11 @@ private struct WorkspaceGroupHeader: View {
                         .font(.system(size: 13.5))
                         .foregroundStyle(containsActive ? Color.accentColor : Color.secondary)
                     Text(folderName)
-                        .font(.system(size: 12.5, weight: .semibold))
+                        .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(containsActive ? Color.primary : Color.primary.opacity(0.84))
                         .lineLimit(1)
                     Text("\(count)")
-                        .font(.system(size: 10.5))
+                        .font(.system(size: 11))
                         .foregroundStyle(.tertiary)
                     Spacer(minLength: 4)
                 }

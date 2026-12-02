@@ -31,7 +31,7 @@ enum ACPEvent {
     case currentModeUpdated(String)
     case sessionTitleUpdated(sessionId: String, title: String)
     case usageUpdated(used: Int, size: Int)
-    case promptFinished(stopReason: String, usage: TurnUsage?)
+    case promptFinished(sessionId: String, stopReason: String, usage: TurnUsage?)
     case permissionRequested(PendingPermission)
     case authSucceeded(String)
     case loggedOut
@@ -48,7 +48,7 @@ final class ACPClient {
         case loadSession(String)
         case closeSession
         case listSessions
-        case prompt
+        case prompt(String)
         case setConfigOption
         case setMode
     }
@@ -318,7 +318,7 @@ final class ACPClient {
         sendRequest(
             method: "session/prompt",
             params: ["sessionId": sessionId, "prompt": blocks],
-            kind: .prompt
+            kind: .prompt(sessionId)
         )
     }
 
@@ -429,8 +429,8 @@ final class ACPClient {
             if let err = obj["error"] as? [String: Any] {
                 let msg = (err["message"] as? String) ?? "未知 RPC 错误"
                 emit(.error(msg))
-                if case .prompt = kind {
-                    emit(.promptFinished(stopReason: "error", usage: nil))
+                if case .prompt(let sid) = kind {
+                    emit(.promptFinished(sessionId: sid, stopReason: "error", usage: nil))
                 }
                 return
             }
@@ -508,7 +508,7 @@ final class ACPClient {
             }
             emit(.sessionsListed(summaries))
 
-        case .prompt:
+        case .prompt(let sid):
             let reason = (result["stopReason"] as? String) ?? "end_turn"
             var usage: TurnUsage?
             if let u = result["usage"] as? [String: Any] {
@@ -520,7 +520,7 @@ final class ACPClient {
                     totalTokens: (u["totalTokens"] as? Int) ?? 0
                 )
             }
-            emit(.promptFinished(stopReason: reason, usage: usage))
+            emit(.promptFinished(sessionId: sid, stopReason: reason, usage: usage))
 
         case .setConfigOption:
             let opts = parseConfigOptions(result["configOptions"])

@@ -47,8 +47,13 @@ final class AppViewModel: ObservableObject {
     @Published var messages: [ChatMessage] = []
     @Published var planEntries: [PlanEntry] = []
     @Published var renderTick: Int = 0
-    @Published var isGenerating: Bool = false
+    @Published var runningSessionIds: Set<String> = []
     @Published var liveElapsedSeconds: Double = 0
+
+    var isGenerating: Bool {
+        guard let sid = activeSessionId else { return false }
+        return runningSessionIds.contains(sid)
+    }
 
     @Published var configOptions: [ConfigOption] = []
     @Published var modes: [ModeInfo] = []
@@ -99,8 +104,11 @@ final class AppViewModel: ObservableObject {
     }
 
     private let client = ACPClient()
-    private var isLoadingHistory: Bool = false
-    private var turnStartTime: Date?
+    private var loadingHistorySessionId: String? = nil
+    private var cachedMessagesBySession: [String: [ChatMessage]] = [:]
+    private var cachedPlansBySession: [String: [PlanEntry]] = [:]
+    private var queuedMessagesBySession: [String: [QueuedMessage]] = [:]
+    private var turnStartTimesBySession: [String: Date] = [:]
     private var keyMonitor: Any?
 
     init() {
@@ -664,16 +672,27 @@ final class AppViewModel: ObservableObject {
         client.listSessions(cwd: nil)
     }
 
+    private func saveActiveSessionCache() {
+        guard let sid = activeSessionId, !sid.isEmpty else { return }
+        if loadingHistorySessionId != sid {
+            cachedMessagesBySession[sid] = messages
+        }
+        cachedPlansBySession[sid] = planEntries
+        queuedMessagesBySession[sid] = queuedMessages
+    }
+
     func createNewSession() {
         guard isConnected else {
             connect()
             return
         }
-        isLoadingHistory = false
-        isGenerating = false
+        saveActiveSessionCache()
+        loadingHistorySessionId = nil
         messages = []
         planEntries = []
+        queuedMessages = []
         activeSessionTitle = "新对话"
+        liveElapsedSeconds = 0
         contextUsed = 0
         contextSize = 0
         resetSessionUsage()
@@ -688,12 +707,29 @@ final class AppViewModel: ObservableObject {
     func selectSession(_ summary: SessionSummary) {
         guard isConnected else { return }
         if summary.id == activeSessionId && !messages.isEmpty { return }
-        isLoadingHistory = true
-        isGenerating = false
-        messages = []
-        planEntries = []
+        saveActiveSessionCache()
+
         activeSessionId = summary.id
         activeSessionTitle = displayTitle(for: summary)
+        queuedMessages = queuedMessagesBySession[summary.id] ?? []
+        planEntries = cachedPlansBySession[summary.id] ?? []
+        if let start = turnStartTimesBySession[summary.id], runningSessionIds.contains(summary.id) {
+            liveElapsedSeconds = Date().timeIntervalSince(start)
+        } else {
+            liveElapsedSeconds = 0
+        }
+
+        // If this session is currently running or already cached in memory, switch instantaneously
+        // without calling session/load (which could interrupt an active background turn!)
+        if runningSessionIds.contains(summary.id) || cachedMessagesBySession[summary.id] != nil {
+            loadingHistorySessionId = nil
+            messages = cachedMessagesBySession[summary.id] ?? []
+            renderTick += 1
+            return
+        }
+
+        loadingHistorySessionId = summary.id
+        messages = []
         contextUsed = 0
         contextSize = 0
         resetSessionUsage()
@@ -866,10 +902,20 @@ final class AppViewModel: ObservableObject {
         queuedMessages.removeAll { $0.id == id }
     }
 
-    private func flushNextQueuedMessage() {
-        guard !isGenerating, !queuedMessages.isEmpty, let sid = activeSessionId, isConnected else { return }
-        let next = queuedMessages.removeFirst()
-        dispatchPrompt(sessionId: sid, text: next.text, images: next.images, files: next.files)
+    private func flushNextQueuedMessage(for sid: String? = nil) {
+        let targetSid = sid ?? activeSessionId
+        guard let targetSid, !runningSessionIds.contains(targetSid), isConnected else { return }
+        if targetSid == activeSessionId {
+            guard !queuedMessages.isEmpty else { return }
+            let next = queuedMessages.removeFirst()
+            queuedMessagesBySession[targetSid] = queuedMessages
+            dispatchPrompt(sessionId: targetSid, text: next.text, images: next.images, files: next.files)
+        } else {
+            guard var q = queuedMessagesBySession[targetSid], !q.isEmpty else { return }
+            let next = q.removeFirst()
+            queuedMessagesBySession[targetSid] = q
+            dispatchPrompt(sessionId: targetSid, text: next.text, images: next.images, files: next.files)
+        }
     }
 
     private func dispatchPrompt(sessionId sid: String, text: String, images imgs: [AttachedImage], files: [AttachedFile]) {
@@ -879,43 +925,88 @@ final class AppViewModel: ObservableObject {
             displayMarkdown = text.isEmpty ? fileBadges : "\(fileBadges)\n\n\(text)"
         }
 
-        // Optimistically append user message + placeholder assistant bubble
-        messages.append(
-            ChatMessage(
-                role: "user",
-                markdown: displayMarkdown,
-                images: imgs.map(\.dataUrl)
-            )
+        let userMsg = ChatMessage(
+            role: "user",
+            markdown: displayMarkdown,
+            images: imgs.map(\.dataUrl)
         )
-        messages.append(ChatMessage(role: "assistant", modelName: activeModelDisplayName))
-        planEntries = []
-        startLiveTurnTimer()
-        isGenerating = true
-        renderTick += 1
+        let assistantPlaceholder = ChatMessage(role: "assistant", modelName: activeModelDisplayName)
 
+        mutateMessages(for: sid, bumpRender: true) { list in
+            list.append(userMsg)
+            list.append(assistantPlaceholder)
+        }
+        cachedPlansBySession[sid] = []
+        if sid == activeSessionId {
+            planEntries = []
+        }
+
+        runningSessionIds.insert(sid)
+        startLiveTurnTimer(for: sid)
         client.sendPrompt(sessionId: sid, text: text, images: imgs, files: files)
     }
 
-    private func startLiveTurnTimer() {
-        turnStartTime = Date()
-        liveElapsedSeconds = 0
-        liveTimer?.invalidate()
-        liveTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self, self.isGenerating, let start = self.turnStartTime else { return }
-                // Only update native header timer; do NOT bump renderTick (avoids WebView IPC churn)
-                self.liveElapsedSeconds = Date().timeIntervalSince(start)
+    private func startLiveTurnTimer(for sid: String) {
+        if turnStartTimesBySession[sid] == nil {
+            turnStartTimesBySession[sid] = Date()
+        }
+        if sid == activeSessionId {
+            liveElapsedSeconds = Date().timeIntervalSince(turnStartTimesBySession[sid] ?? Date())
+        }
+        if liveTimer == nil {
+            liveTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    guard !self.runningSessionIds.isEmpty else {
+                        self.liveTimer?.invalidate()
+                        self.liveTimer = nil
+                        self.liveElapsedSeconds = 0
+                        return
+                    }
+                    if let active = self.activeSessionId,
+                       self.runningSessionIds.contains(active),
+                       let start = self.turnStartTimesBySession[active] {
+                        self.liveElapsedSeconds = Date().timeIntervalSince(start)
+                    } else {
+                        self.liveElapsedSeconds = 0
+                    }
+                }
             }
         }
     }
 
-    private func stopLiveTurnTimer() -> Double? {
-        liveTimer?.invalidate()
-        liveTimer = nil
-        let elapsed = turnStartTime.map { Date().timeIntervalSince($0) }
-        turnStartTime = nil
-        liveElapsedSeconds = 0
+    private func stopLiveTurnTimer(for sid: String) -> Double? {
+        let elapsed = turnStartTimesBySession.removeValue(forKey: sid).map { Date().timeIntervalSince($0) }
+        if runningSessionIds.isEmpty {
+            liveTimer?.invalidate()
+            liveTimer = nil
+            liveElapsedSeconds = 0
+        } else if sid == activeSessionId {
+            liveElapsedSeconds = 0
+        }
         return elapsed
+    }
+
+    private func mutateMessages(for sid: String, bumpRender: Bool, _ mutate: (inout [ChatMessage]) -> Void) {
+        if sid == activeSessionId {
+            mutate(&messages)
+            cachedMessagesBySession[sid] = messages
+            if bumpRender {
+                renderTick += 1
+            }
+        } else {
+            var list = cachedMessagesBySession[sid] ?? []
+            mutate(&list)
+            cachedMessagesBySession[sid] = list
+        }
+    }
+
+    private func ensureAssistantMessage(in list: inout [ChatMessage]) {
+        if list.last?.role != "assistant" {
+            list.append(ChatMessage(role: "assistant", modelName: activeModelDisplayName))
+        } else if let idx = list.indices.last, list[idx].modelName == nil {
+            list[idx].modelName = activeModelDisplayName
+        }
     }
 
     private func requestNotificationPermission() {
@@ -923,7 +1014,7 @@ final class AppViewModel: ObservableObject {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
 
-    private func sendCompletionNotification(elapsed: Double?) {
+    private func sendCompletionNotification(sessionTitle: String, elapsed: Double?) {
         guard notificationsEnabled else { return }
         guard Bundle.main.bundlePath.hasSuffix(".app") else { return }
         // Notify when app is in background or task took >= 4s
@@ -938,7 +1029,7 @@ final class AppViewModel: ObservableObject {
         } else {
             timeStr = "任务已完成"
         }
-        content.body = "\(activeSessionTitle) · \(timeStr)"
+        content.body = "\(sessionTitle) · \(timeStr)"
         content.sound = .default
         let req = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(req, withCompletionHandler: nil)
@@ -1197,11 +1288,16 @@ final class AppViewModel: ObservableObject {
             if !availableModes.isEmpty { modes = availableModes }
             if let mode { currentMode = mode }
             if let tier, !tier.isEmpty { accountTier = tier }
-            isLoadingHistory = false
+            if loadingHistorySessionId == sid {
+                loadingHistorySessionId = nil
+            }
             // Restore saved model / effort / mode for both new and loaded sessions
             applySavedPreferencesIfNeeded()
             if isLoad {
                 restoreSavedTimingsForActiveSession()
+                cachedMessagesBySession[sid] = messages
+            } else {
+                cachedMessagesBySession[sid] = []
             }
             renderTick += 1
             if !isLoad {
@@ -1217,74 +1313,86 @@ final class AppViewModel: ObservableObject {
             availableCommands = cmds
 
         case .planUpdated(let sid, let entries):
-            guard sid.isEmpty || sid == activeSessionId else { return }
-            planEntries = entries
+            let targetSid = sid.isEmpty ? (activeSessionId ?? "") : sid
+            guard !targetSid.isEmpty else { return }
+            cachedPlansBySession[targetSid] = entries
+            if targetSid == activeSessionId {
+                planEntries = entries
+            }
 
         case .userMessageChunk(let sid, let text, let images):
-            guard sid.isEmpty || sid == activeSessionId else { return }
-            if isLoadingHistory {
-                if let last = messages.last, last.role == "user" {
-                    messages[messages.count - 1].markdown += text
-                    messages[messages.count - 1].images.append(contentsOf: images)
-                } else {
-                    messages.append(ChatMessage(role: "user", markdown: text, images: images))
+            let targetSid = sid.isEmpty ? (activeSessionId ?? "") : sid
+            guard !targetSid.isEmpty else { return }
+            if loadingHistorySessionId == targetSid {
+                mutateMessages(for: targetSid, bumpRender: false) { list in
+                    if let last = list.last, last.role == "user" {
+                        list[list.count - 1].markdown += text
+                        list[list.count - 1].images.append(contentsOf: images)
+                    } else {
+                        list.append(ChatMessage(role: "user", markdown: text, images: images))
+                    }
                 }
-                // Defer renderTick until .sessionReady(isLoad: true) completes — instant history loading!
             }
 
         case .agentMessageChunk(let sid, let text, let images):
-            guard sid.isEmpty || sid == activeSessionId else { return }
-            if !isLoadingHistory && turnStartTime == nil {
-                startLiveTurnTimer()
+            let targetSid = sid.isEmpty ? (activeSessionId ?? "") : sid
+            guard !targetSid.isEmpty else { return }
+            let isHist = loadingHistorySessionId == targetSid
+            if !isHist {
+                runningSessionIds.insert(targetSid)
+                startLiveTurnTimer(for: targetSid)
             }
-            ensureAssistantMessage()
-            messages[messages.count - 1].markdown += text
-            if !images.isEmpty {
-                messages[messages.count - 1].images.append(contentsOf: images)
-            }
-            if !isLoadingHistory {
-                renderTick += 1
+            mutateMessages(for: targetSid, bumpRender: !isHist) { list in
+                ensureAssistantMessage(in: &list)
+                list[list.count - 1].markdown += text
+                if !images.isEmpty {
+                    list[list.count - 1].images.append(contentsOf: images)
+                }
             }
 
         case .agentThoughtChunk(let sid, let text):
-            guard sid.isEmpty || sid == activeSessionId else { return }
-            if !isLoadingHistory && turnStartTime == nil {
-                startLiveTurnTimer()
+            let targetSid = sid.isEmpty ? (activeSessionId ?? "") : sid
+            guard !targetSid.isEmpty else { return }
+            let isHist = loadingHistorySessionId == targetSid
+            if !isHist {
+                runningSessionIds.insert(targetSid)
+                startLiveTurnTimer(for: targetSid)
             }
-            ensureAssistantMessage()
-            messages[messages.count - 1].thinking += text
-            if !isLoadingHistory {
-                renderTick += 1
+            mutateMessages(for: targetSid, bumpRender: !isHist) { list in
+                ensureAssistantMessage(in: &list)
+                list[list.count - 1].thinking += text
             }
 
         case .toolCall(let sid, let tool):
-            guard sid.isEmpty || sid == activeSessionId else { return }
-            ensureAssistantMessage()
-            var tools = messages[messages.count - 1].tools
-            if let idx = tools.firstIndex(where: { $0.id == tool.id }) {
-                tools[idx] = tool
-            } else {
-                tools.append(tool)
-            }
-            messages[messages.count - 1].tools = tools
-            if !isLoadingHistory {
-                renderTick += 1
+            let targetSid = sid.isEmpty ? (activeSessionId ?? "") : sid
+            guard !targetSid.isEmpty else { return }
+            let isHist = loadingHistorySessionId == targetSid
+            mutateMessages(for: targetSid, bumpRender: !isHist) { list in
+                ensureAssistantMessage(in: &list)
+                var tools = list[list.count - 1].tools
+                if let idx = tools.firstIndex(where: { $0.id == tool.id }) {
+                    tools[idx] = tool
+                } else {
+                    tools.append(tool)
+                }
+                list[list.count - 1].tools = tools
             }
 
         case .toolCallUpdate(let sid, let callId, let title, let status, let inputPreview, let output, let diffs, let locations):
-            guard sid.isEmpty || sid == activeSessionId else { return }
-            ensureAssistantMessage()
-            var tools = messages[messages.count - 1].tools
-            if let idx = tools.firstIndex(where: { $0.id == callId }) {
-                if let title, !title.isEmpty { tools[idx].title = title }
-                if let status, !status.isEmpty { tools[idx].status = status }
-                if let inputPreview, !inputPreview.isEmpty { tools[idx].inputPreview = inputPreview }
-                if let output, !output.isEmpty { tools[idx].output = output }
-                if !diffs.isEmpty { tools[idx].diffs = diffs }
-                if !locations.isEmpty { tools[idx].locations = locations }
-                messages[messages.count - 1].tools = tools
-                if !isLoadingHistory {
-                    renderTick += 1
+            let targetSid = sid.isEmpty ? (activeSessionId ?? "") : sid
+            guard !targetSid.isEmpty else { return }
+            let isHist = loadingHistorySessionId == targetSid
+            mutateMessages(for: targetSid, bumpRender: !isHist) { list in
+                ensureAssistantMessage(in: &list)
+                var tools = list[list.count - 1].tools
+                if let idx = tools.firstIndex(where: { $0.id == callId }) {
+                    if let title, !title.isEmpty { tools[idx].title = title }
+                    if let status, !status.isEmpty { tools[idx].status = status }
+                    if let inputPreview, !inputPreview.isEmpty { tools[idx].inputPreview = inputPreview }
+                    if let output, !output.isEmpty { tools[idx].output = output }
+                    if !diffs.isEmpty { tools[idx].diffs = diffs }
+                    if !locations.isEmpty { tools[idx].locations = locations }
+                    list[list.count - 1].tools = tools
                 }
             }
 
@@ -1307,37 +1415,38 @@ final class AppViewModel: ObservableObject {
             contextUsed = used
             contextSize = size
 
-        case .promptFinished(_, let usage):
-            isGenerating = false
-            if let usage {
+        case .promptFinished(let sid, _, let usage):
+            let targetSid = sid.isEmpty ? (activeSessionId ?? "") : sid
+            runningSessionIds.remove(targetSid)
+            if let usage, targetSid == activeSessionId {
                 sessionInputTokens += usage.inputTokens
                 sessionCachedTokens += usage.cachedReadTokens
                 sessionOutputTokens += usage.outputTokens
                 sessionThoughtTokens += usage.thoughtTokens
                 sessionTotalTokens += usage.totalTokens
             }
-            let elapsed = stopLiveTurnTimer()
-            // Remove empty assistant placeholder if cancelled before output
-            if let last = messages.last,
-               last.role == "assistant",
-               last.markdown.isEmpty,
-               last.thinking.isEmpty,
-               last.tools.isEmpty {
-                messages.removeLast()
-            } else if let elapsed,
-                      let lastIdx = messages.indices.last,
-                      messages[lastIdx].role == "assistant" {
-                messages[lastIdx].elapsedSeconds = elapsed
-                if let sid = activeSessionId {
-                    let ordinal = messages.prefix(lastIdx).filter { $0.role == "assistant" }.count
-                    savedTurnTimings[timingKey(sessionId: sid, assistantOrdinal: ordinal)] = elapsed
+            let elapsed = stopLiveTurnTimer(for: targetSid)
+            mutateMessages(for: targetSid, bumpRender: true) { list in
+                if let last = list.last,
+                   last.role == "assistant",
+                   last.markdown.isEmpty,
+                   last.thinking.isEmpty,
+                   last.tools.isEmpty {
+                    list.removeLast()
+                } else if let elapsed,
+                          let lastIdx = list.indices.last,
+                          list[lastIdx].role == "assistant" {
+                    list[lastIdx].elapsedSeconds = elapsed
+                    let ordinal = list.prefix(lastIdx).filter { $0.role == "assistant" }.count
+                    savedTurnTimings[timingKey(sessionId: targetSid, assistantOrdinal: ordinal)] = elapsed
                     UserDefaults.standard.set(savedTurnTimings, forKey: "antigrav.turnTimings")
                 }
             }
-            sendCompletionNotification(elapsed: elapsed)
-            renderTick += 1
+            let finishedTitle = sessions.first(where: { $0.id == targetSid }).map { displayTitle(for: $0) }
+                ?? (targetSid == activeSessionId ? activeSessionTitle : "对话")
+            sendCompletionNotification(sessionTitle: finishedTitle, elapsed: elapsed)
             refreshSessions()
-            flushNextQueuedMessage()
+            flushNextQueuedMessage(for: targetSid)
 
         case .permissionRequested(let req):
             pendingPermission = req
@@ -1347,7 +1456,10 @@ final class AppViewModel: ObservableObject {
 
         case .disconnected(let reason):
             isConnected = false
-            isGenerating = false
+            runningSessionIds.removeAll()
+            liveTimer?.invalidate()
+            liveTimer = nil
+            liveElapsedSeconds = 0
             statusText = "已断开"
             errorBanner = reason
         }
