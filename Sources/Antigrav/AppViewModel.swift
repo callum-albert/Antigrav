@@ -45,6 +45,15 @@ final class AppViewModel: ObservableObject {
     }
     @Published var showQuickSwitcher: Bool = false
 
+    // Ephemeral /btw right-side drawer state (isolated from main conversation)
+    @Published var btwVisible: Bool = false
+    @Published var btwMessages: [ChatMessage] = []
+    @Published var btwDraft: String = ""
+    @Published var btwIsGenerating: Bool = false
+    private var btwSessionId: String? = nil
+    private var pendingBtwPrompt: String? = nil
+    private var ephemeralBtwSessionIds: Set<String> = []
+
     @Published var activeSessionId: String?
     @Published var activeSessionTitle: String = "新对话"
     @Published var messages: [ChatMessage] = []
@@ -198,6 +207,15 @@ final class AppViewModel: ObservableObject {
                event.charactersIgnoringModifiers?.lowercased() == "k" {
                 Task { @MainActor [weak self] in
                     self?.showQuickSwitcher.toggle()
+                }
+                return nil
+            }
+
+            // Cmd + B: toggle /btw right side drawer
+            if mods == .command,
+               event.charactersIgnoringModifiers?.lowercased() == "b" {
+                Task { @MainActor [weak self] in
+                    self?.toggleBtwDrawer()
                 }
                 return nil
             }
@@ -393,6 +411,7 @@ final class AppViewModel: ObservableObject {
 
     var allSlashCommands: [SlashCommandInfo] {
         let localCmds = [
+            SlashCommandInfo(name: "btw", description: "打开右侧 /btw 旁路对话（不影响当前主会话）", isLocal: true),
             SlashCommandInfo(name: "new", description: "开启一个全新对话", isLocal: true),
             SlashCommandInfo(name: "clear", description: "清空当前对话并新建会话", isLocal: true),
             SlashCommandInfo(name: "usage", description: "查看当前账号方案与上下文/Token 用量", isLocal: true),
@@ -432,6 +451,8 @@ final class AppViewModel: ObservableObject {
         if cmd.isLocal {
             draftText = ""
             switch cmd.name {
+            case "btw":
+                openBtwDrawer()
             case "new", "clear":
                 createNewSession()
             case "usage":
@@ -595,7 +616,7 @@ final class AppViewModel: ObservableObject {
 
     var filteredSessions: [SessionSummary] {
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let base = sessions
+        let base = sessions.filter { !ephemeralBtwSessionIds.contains($0.id) }
         guard !q.isEmpty else { return base }
         return base.filter {
             $0.displayTitle.lowercased().contains(q)
@@ -620,6 +641,85 @@ final class AppViewModel: ObservableObject {
         withAnimation(.easeInOut(duration: 0.2)) {
             sidebarVisible.toggle()
         }
+    }
+
+    // MARK: - /btw Ephemeral Right Side-Chat
+
+    func toggleBtwDrawer() {
+        withAnimation(.easeInOut(duration: 0.2)) {
+            btwVisible.toggle()
+        }
+    }
+
+    func openBtwDrawer(initialPrompt: String? = nil) {
+        withAnimation(.easeInOut(duration: 0.2)) {
+            btwVisible = true
+        }
+        if let q = initialPrompt?.trimmingCharacters(in: .whitespacesAndNewlines), !q.isEmpty {
+            sendBtwMessage(overrideText: q)
+        }
+    }
+
+    func closeBtwDrawer() {
+        withAnimation(.easeInOut(duration: 0.18)) {
+            btwVisible = false
+        }
+    }
+
+    func resetBtwSession() {
+        if let sid = btwSessionId {
+            if btwIsGenerating {
+                client.cancelPrompt(sessionId: sid)
+            }
+            client.closeSession(sessionId: sid)
+        }
+        btwSessionId = nil
+        pendingBtwPrompt = nil
+        btwMessages = []
+        btwIsGenerating = false
+    }
+
+    func cancelBtwGeneration() {
+        guard let sid = btwSessionId else { return }
+        client.cancelPrompt(sessionId: sid)
+    }
+
+    func sendBtwMessage(overrideText: String? = nil) {
+        let raw = overrideText ?? btwDraft
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, isConnected else { return }
+        if overrideText == nil {
+            btwDraft = ""
+        }
+        btwMessages.append(ChatMessage(role: "user", markdown: text))
+        btwMessages.append(ChatMessage(role: "assistant", modelName: activeModelDisplayName))
+        btwIsGenerating = true
+
+        if let sid = btwSessionId {
+            client.sendPrompt(sessionId: sid, text: text, images: [], files: [])
+        } else {
+            pendingBtwPrompt = text
+            client.newBtwSession(cwd: workspacePath, systemPromptAppend: buildBtwContextPrompt())
+        }
+    }
+
+    private func buildBtwContextPrompt() -> String {
+        var lines: [String] = [
+            "You are answering an ephemeral `/btw` side question in a right-hand drawer alongside the user's main conversation.",
+            "Be concise, direct, and helpful. Do not modify files unless explicitly asked.",
+        ]
+        let recent = messages.suffix(6)
+        if !recent.isEmpty {
+            lines.append("\nRead-only snapshot of the user's current main conversation (`\(activeSessionTitle)`):")
+            for m in recent {
+                let roleLabel = m.role == "user" ? "User" : "Assistant"
+                let snippet = String(m.markdown.prefix(600))
+                if !snippet.isEmpty {
+                    lines.append("- \(roleLabel): \(snippet)")
+                }
+            }
+        }
+        return lines.joined(separator: "\n")
     }
 
     func toggleWorkspaceGroup(_ cwd: String) {
@@ -868,6 +968,14 @@ final class AppViewModel: ObservableObject {
             }
             return
         }
+        // Intercept `/btw` or `/btw <question>` directly so it opens the right-side drawer without touching main session
+        if text == "/btw" || text.hasPrefix("/btw ") {
+            let question = String(text.dropFirst(4)).trimmingCharacters(in: .whitespacesAndNewlines)
+            draftText = ""
+            openBtwDrawer(initialPrompt: question.isEmpty ? nil : question)
+            return
+        }
+
         guard let sid = activeSessionId, isConnected else {
             errorBanner = "尚未连接到 agy 会话，正在尝试重新连接…"
             connect()
@@ -1318,6 +1426,14 @@ final class AppViewModel: ObservableObject {
                 refreshSessions()
             }
 
+        case .btwSessionReady(let sid):
+            btwSessionId = sid
+            ephemeralBtwSessionIds.insert(sid)
+            if let pending = pendingBtwPrompt {
+                pendingBtwPrompt = nil
+                client.sendPrompt(sessionId: sid, text: pending, images: [], files: [])
+            }
+
         case .sessionsListed(let list):
             sessions = list.sorted {
                 ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast)
@@ -1349,6 +1465,13 @@ final class AppViewModel: ObservableObject {
             }
 
         case .agentMessageChunk(let sid, let text, let images):
+            if let btwSid = btwSessionId, sid == btwSid {
+                if btwMessages.last?.role != "assistant" {
+                    btwMessages.append(ChatMessage(role: "assistant", modelName: activeModelDisplayName))
+                }
+                btwMessages[btwMessages.count - 1].markdown += text
+                return
+            }
             let targetSid = sid.isEmpty ? (activeSessionId ?? "") : sid
             guard !targetSid.isEmpty else { return }
             let isHist = loadingHistorySessionId == targetSid
@@ -1365,6 +1488,7 @@ final class AppViewModel: ObservableObject {
             }
 
         case .agentThoughtChunk(let sid, let text):
+            if let btwSid = btwSessionId, sid == btwSid { return }
             let targetSid = sid.isEmpty ? (activeSessionId ?? "") : sid
             guard !targetSid.isEmpty else { return }
             let isHist = loadingHistorySessionId == targetSid
@@ -1430,6 +1554,13 @@ final class AppViewModel: ObservableObject {
             contextSize = size
 
         case .promptFinished(let sid, _, let usage):
+            if let btwSid = btwSessionId, sid == btwSid {
+                btwIsGenerating = false
+                if let last = btwMessages.last, last.role == "assistant", last.markdown.isEmpty {
+                    btwMessages.removeLast()
+                }
+                return
+            }
             let targetSid = sid.isEmpty ? (activeSessionId ?? "") : sid
             runningSessionIds.remove(targetSid)
             if let usage, targetSid == activeSessionId {

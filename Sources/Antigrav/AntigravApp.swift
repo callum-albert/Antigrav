@@ -85,6 +85,11 @@ struct AntigravApp: App {
                 }
                 .keyboardShortcut("s", modifiers: .command)
 
+                Button("切换右侧 /btw 旁路对话") {
+                    vm.toggleBtwDrawer()
+                }
+                .keyboardShortcut("b", modifiers: .command)
+
                 Divider()
 
                 Menu("主题") {

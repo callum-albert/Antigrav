@@ -10,6 +10,7 @@ enum ACPEvent {
         tier: String?,
         isLoad: Bool
     )
+    case btwSessionReady(sessionId: String)
     case sessionsListed([SessionSummary])
     case availableCommandsUpdated([SlashCommandInfo])
     case planUpdated(sessionId: String, entries: [PlanEntry])
@@ -45,6 +46,7 @@ final class ACPClient {
         case authenticate(String)
         case logout
         case newSession
+        case newBtwSession
         case loadSession(String)
         case closeSession
         case listSessions
@@ -233,6 +235,23 @@ final class ACPClient {
             method: "session/new",
             params: params,
             kind: .newSession
+        )
+    }
+
+    func newBtwSession(cwd: String, systemPromptAppend: String) {
+        var params: [String: Any] = ["cwd": cwd, "mcpServers": []]
+        let trimmed = systemPromptAppend.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            params["_meta"] = [
+                "antigravity": [
+                    "systemPrompt": ["append": trimmed]
+                ]
+            ]
+        }
+        sendRequest(
+            method: "session/new",
+            params: params,
+            kind: .newBtwSession
         )
     }
 
@@ -468,6 +487,12 @@ final class ACPClient {
         case .newSession:
             let sid = (result["sessionId"] as? String) ?? ""
             emitSessionReady(sessionId: sid, result: result, isLoad: false)
+
+        case .newBtwSession:
+            let sid = (result["sessionId"] as? String) ?? ""
+            if !sid.isEmpty {
+                emit(.btwSessionReady(sessionId: sid))
+            }
 
         case .loadSession(let sid):
             emitSessionReady(sessionId: sid, result: result, isLoad: true)

@@ -101,6 +101,19 @@ struct ContentView: View {
                     .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
                     .background(themeBaseColor.ignoresSafeArea(.all))
                     .ignoresSafeArea(.container, edges: .top)
+
+                if vm.btwVisible {
+                    Rectangle()
+                        .fill(Color.primary.opacity(effectiveTheme == .dark ? 0.14 : 0.09))
+                        .frame(width: 1)
+                        .ignoresSafeArea(.container, edges: .top)
+
+                    BtwDrawerView(vm: vm)
+                        .frame(width: 350)
+                        .clipped()
+                        .ignoresSafeArea(.container, edges: .top)
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                }
             }
 
             if !vm.sidebarVisible {

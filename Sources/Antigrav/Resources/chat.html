@@ -126,7 +126,7 @@
       width: 100%;
       max-width: 1360px;
       margin: 0 auto;
-      padding: 18px 34px 176px 46px;
+      padding: 18px 34px 176px 40px;
       display: flex;
       flex-direction: column;
       gap: 18px;
@@ -533,15 +533,15 @@
     /* Left-edge vertical conversation turn dot navigator */
     #turnRail {
       position: fixed;
-      left: 12px;
+      left: 10px;
       top: 50%;
       transform: translateY(-50%);
       z-index: 75;
       display: none;
       flex-direction: column;
       align-items: center;
-      gap: 4px;
-      padding: 6px 3px;
+      gap: 2px;
+      padding: 6px 2px;
       max-height: 62vh;
       overflow-y: auto;
       scrollbar-width: none;
@@ -549,8 +549,8 @@
     #turnRail::-webkit-scrollbar { display: none; }
     #turnRail.visible { display: flex; }
     .turn-dot-btn {
-      width: 20px;
-      height: 18px;
+      width: 16px;
+      height: 13px;
       padding: 0;
       border: none;
       background: transparent;
@@ -561,19 +561,19 @@
       flex-shrink: 0;
     }
     .turn-dot {
-      width: 8px;
-      height: 8px;
+      width: 5px;
+      height: 5px;
       border-radius: 50%;
-      background: rgba(128, 128, 134, 0.28);
+      background: rgba(128, 128, 134, 0.30);
       transition: transform 0.16s ease, background-color 0.16s ease;
     }
     .turn-dot-btn:hover .turn-dot {
-      background: rgba(128, 128, 134, 0.62);
-      transform: scale(1.22);
+      background: rgba(128, 128, 134, 0.65);
+      transform: scale(1.35);
     }
     .turn-dot-btn.active .turn-dot {
-      background: rgba(96, 96, 102, 0.88);
-      transform: scale(1.12);
+      background: rgba(96, 96, 102, 0.90);
+      transform: scale(1.22);
     }
     html[data-theme="dark"] .turn-dot { background: rgba(200, 200, 210, 0.24); }
     html[data-theme="dark"] .turn-dot-btn:hover .turn-dot { background: rgba(220, 220, 230, 0.56); }
