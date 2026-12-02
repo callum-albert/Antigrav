@@ -55,10 +55,29 @@ struct AntigravApp: App {
                 }
                 .keyboardShortcut("n", modifiers: .command)
 
+                Button("快速切换会话…") {
+                    vm.showQuickSwitcher.toggle()
+                }
+                .keyboardShortcut("k", modifiers: .command)
+
+                Divider()
+
                 Button("打开工作区目录…") {
                     vm.chooseWorkspace()
                 }
                 .keyboardShortcut("o", modifiers: .command)
+
+                Button("添加附加工作目录…") {
+                    vm.addAdditionalDirectory()
+                }
+
+                Divider()
+
+                Button("导出当前对话为 Markdown…") {
+                    vm.exportActiveSessionMarkdown()
+                }
+                .keyboardShortcut("e", modifiers: [.command, .shift])
+                .disabled(vm.messages.isEmpty)
             }
             CommandGroup(after: .sidebar) {
                 Button("切换侧边栏") {
@@ -93,6 +112,10 @@ struct AntigravApp: App {
                 }
                 .keyboardShortcut("0", modifiers: .command)
             }
+        }
+
+        Settings {
+            SettingsView(vm: vm, updater: updater)
         }
     }
 }

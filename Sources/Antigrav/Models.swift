@@ -17,6 +17,19 @@ struct SessionSummary: Identifiable, Hashable {
     }
 }
 
+struct AuthMethodInfo: Identifiable, Hashable {
+    let id: String
+    let name: String
+    let description: String
+}
+
+struct PlanEntry: Identifiable, Hashable, Codable {
+    var id: String { "\(status)::\(content)" }
+    let content: String
+    let priority: String
+    let status: String // "pending" | "in_progress" | "completed"
+}
+
 struct ConfigChoice: Identifiable, Hashable {
     var id: String { value }
     let value: String
@@ -53,6 +66,14 @@ struct SlashCommandInfo: Identifiable, Hashable {
         self.description = description
         self.isLocal = isLocal
     }
+}
+
+struct WorkspaceFileCandidate: Identifiable, Hashable {
+    var id: String { path }
+    let path: String
+    let relativePath: String
+    let name: String
+    let isDirectory: Bool
 }
 
 struct TurnUsage {
@@ -122,12 +143,46 @@ struct WorkspaceSessionGroup: Identifiable {
     let containsActive: Bool
 }
 
-struct ToolActivity: Identifiable, Codable {
+struct ToolDiff: Hashable, Codable {
+    let path: String
+    let oldText: String
+    let newText: String
+}
+
+struct ToolLocation: Hashable, Codable {
+    let path: String
+    let line: Int?
+}
+
+struct ToolActivity: Identifiable, Codable, Equatable {
     let id: String
     var title: String
     var kind: String
     var status: String
+    var inputPreview: String
     var output: String
+    var diffs: [ToolDiff]
+    var locations: [ToolLocation]
+
+    init(
+        id: String,
+        title: String,
+        kind: String,
+        status: String,
+        inputPreview: String = "",
+        output: String = "",
+        diffs: [ToolDiff] = [],
+        locations: [ToolLocation] = []
+    ) {
+        self.id = id
+        self.title = title
+        self.kind = kind
+        self.status = status
+        self.inputPreview = inputPreview
+        self.output = output
+        self.diffs = diffs
+        self.locations = locations
+    }
 }
 
 struct ChatMessage: Identifiable, Codable {

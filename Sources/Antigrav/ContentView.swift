@@ -144,6 +144,11 @@ struct ContentView: View {
             Text("将通过官方 agy conversations clean 命令从本机删除该会话记录。")
         }
         .overlay {
+            if vm.showQuickSwitcher {
+                QuickSwitcherView(vm: vm)
+            }
+        }
+        .overlay {
             if let img = vm.previewImage {
                 ZStack {
                     Color.black.opacity(0.75)
@@ -448,7 +453,8 @@ struct ContentView: View {
                     renderTick: vm.renderTick,
                     isGenerating: vm.isGenerating,
                     theme: effectiveTheme,
-                    fontSize: vm.fontSize
+                    fontSize: vm.fontSize,
+                    onRegenerate: { vm.regenerateLastTurn() }
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -493,10 +499,16 @@ struct ContentView: View {
                 .frame(height: 128)
                 .allowsHitTesting(false)
 
-                // Floating bottom stack: Slash menu + Queued strip + Permission card + Liquid Glass Composer
+                // Floating bottom stack: @ Mention + Slash menu + Live Plan + Queued strip + Permission card + Liquid Glass Composer
                 VStack(spacing: 8) {
+                    if vm.isAtMentionVisible {
+                        atMentionMenu
+                    }
                     if vm.isSlashMenuVisible {
                         slashCommandMenu
+                    }
+                    if !vm.planEntries.isEmpty {
+                        PlanChecklistView(entries: vm.planEntries)
                     }
                     if !vm.queuedMessages.isEmpty {
                         queuedMessagesCard
@@ -564,6 +576,46 @@ struct ContentView: View {
         .padding(.vertical, 8)
         .liquidGlassSurface(cornerRadius: 14)
         .shadow(color: .black.opacity(0.08), radius: 10, y: 3)
+    }
+
+    private var atMentionMenu: some View {
+        let files = vm.filteredMentionFiles
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(Array(files.enumerated()), id: \.element.id) { idx, file in
+                    let isSelected = idx == vm.selectedMentionIndex
+                    Button {
+                        vm.applyAtMention(file)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "doc.text")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(isSelected ? Color.white : Color.accentColor)
+                            Text(file.name)
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(isSelected ? Color.white : Color.primary)
+                            Text(file.relativePath)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(isSelected ? Color.white.opacity(0.85) : Color.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(
+                            isSelected ? Color.accentColor : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(6)
+        }
+        .frame(maxHeight: 220)
+        .liquidGlassSurface(cornerRadius: 14)
+        .shadow(color: .black.opacity(0.12), radius: 14, y: 4)
     }
 
     private var slashCommandMenu: some View {
@@ -868,7 +920,7 @@ struct ContentView: View {
             // Text input area (compact by default)
             ZStack(alignment: .topLeading) {
                 if vm.draftText.isEmpty {
-                    Text("输入问题（Enter 发送 · Shift+Enter 换行 · / 命令 · ⌘V 或拖拽文件/图片）…")
+                    Text("输入问题（Enter 发送 · / 命令 · @ 引用文件 · ⌘K 快速切换 · ⌘V 粘贴截图）…")
                         .font(.system(size: 13.5))
                         .foregroundStyle(.tertiary)
                         .padding(.top, 5)

@@ -1,7 +1,7 @@
 import Foundation
 
 enum ACPEvent {
-    case initialized(agentName: String, agentVersion: String)
+    case initialized(agentName: String, agentVersion: String, authMethods: [AuthMethodInfo])
     case sessionReady(
         sessionId: String,
         configOptions: [ConfigOption],
@@ -12,17 +12,29 @@ enum ACPEvent {
     )
     case sessionsListed([SessionSummary])
     case availableCommandsUpdated([SlashCommandInfo])
+    case planUpdated(sessionId: String, entries: [PlanEntry])
     case userMessageChunk(sessionId: String, text: String, images: [String])
-    case agentMessageChunk(sessionId: String, text: String)
+    case agentMessageChunk(sessionId: String, text: String, images: [String])
     case agentThoughtChunk(sessionId: String, text: String)
     case toolCall(sessionId: String, tool: ToolActivity)
-    case toolCallUpdate(sessionId: String, callId: String, title: String?, status: String?, output: String?)
+    case toolCallUpdate(
+        sessionId: String,
+        callId: String,
+        title: String?,
+        status: String?,
+        inputPreview: String?,
+        output: String?,
+        diffs: [ToolDiff],
+        locations: [ToolLocation]
+    )
     case configUpdated([ConfigOption])
     case currentModeUpdated(String)
     case sessionTitleUpdated(sessionId: String, title: String)
     case usageUpdated(used: Int, size: Int)
     case promptFinished(stopReason: String, usage: TurnUsage?)
     case permissionRequested(PendingPermission)
+    case authSucceeded(String)
+    case loggedOut
     case error(String)
     case disconnected(String)
 }
@@ -30,8 +42,11 @@ enum ACPEvent {
 final class ACPClient {
     private enum PendingKind {
         case initialize
+        case authenticate(String)
+        case logout
         case newSession
         case loadSession(String)
+        case closeSession
         case listSessions
         case prompt
         case setConfigOption
@@ -201,19 +216,59 @@ final class ACPClient {
         }
     }
 
-    func newSession(cwd: String) {
+    func newSession(cwd: String, additionalDirectories: [String] = [], systemPromptAppend: String = "") {
+        var params: [String: Any] = ["cwd": cwd, "mcpServers": []]
+        if !additionalDirectories.isEmpty {
+            params["additionalDirectories"] = additionalDirectories
+        }
+        let trimmedPrompt = systemPromptAppend.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedPrompt.isEmpty {
+            params["_meta"] = [
+                "antigravity": [
+                    "systemPrompt": ["append": trimmedPrompt]
+                ]
+            ]
+        }
         sendRequest(
             method: "session/new",
-            params: ["cwd": cwd, "mcpServers": []],
+            params: params,
             kind: .newSession
         )
     }
 
-    func loadSession(sessionId: String, cwd: String) {
+    func loadSession(sessionId: String, cwd: String, additionalDirectories: [String] = []) {
+        var params: [String: Any] = ["sessionId": sessionId, "cwd": cwd, "mcpServers": []]
+        if !additionalDirectories.isEmpty {
+            params["additionalDirectories"] = additionalDirectories
+        }
         sendRequest(
             method: "session/load",
-            params: ["sessionId": sessionId, "cwd": cwd, "mcpServers": []],
+            params: params,
             kind: .loadSession(sessionId)
+        )
+    }
+
+    func closeSession(sessionId: String) {
+        sendRequest(
+            method: "session/close",
+            params: ["sessionId": sessionId],
+            kind: .closeSession
+        )
+    }
+
+    func authenticate(methodId: String) {
+        sendRequest(
+            method: "authenticate",
+            params: ["methodId": methodId],
+            kind: .authenticate(methodId)
+        )
+    }
+
+    func logout() {
+        sendRequest(
+            method: "auth/logout",
+            params: [:],
+            kind: .logout
         )
     }
 
@@ -225,7 +280,7 @@ final class ACPClient {
         sendRequest(method: "session/list", params: params, kind: .listSessions)
     }
 
-    func sendPrompt(sessionId: String, text: String, images: [AttachedImage]) {
+    func sendPrompt(sessionId: String, text: String, images: [AttachedImage], files: [AttachedFile] = []) {
         var blocks: [[String: Any]] = []
         for img in images {
             blocks.append([
@@ -233,6 +288,28 @@ final class ACPClient {
                 "mimeType": img.mimeType,
                 "data": img.base64,
             ])
+        }
+        // Use ACP embeddedContext (`resource` for small UTF-8 text files, `resource_link` otherwise)
+        for file in files {
+            let uri = file.url.absoluteString
+            if let attrs = try? FileManager.default.attributesOfItem(atPath: file.path),
+               let size = attrs[.size] as? NSNumber,
+               size.intValue <= 256_000,
+               let content = try? String(contentsOf: file.url, encoding: .utf8) {
+                blocks.append([
+                    "type": "resource",
+                    "resource": [
+                        "uri": uri,
+                        "text": content,
+                    ],
+                ])
+            } else {
+                blocks.append([
+                    "type": "resource_link",
+                    "uri": uri,
+                    "name": file.name,
+                ])
+            }
         }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty || blocks.isEmpty {
@@ -368,7 +445,25 @@ final class ACPClient {
             let info = result["agentInfo"] as? [String: Any] ?? [:]
             let name = (info["name"] as? String) ?? "Antigravity"
             let version = (info["version"] as? String) ?? ""
-            emit(.initialized(agentName: name, agentVersion: version))
+            let rawAuth = result["authMethods"] as? [[String: Any]] ?? []
+            let authMethods: [AuthMethodInfo] = rawAuth.compactMap { m in
+                guard let id = m["id"] as? String else { return nil }
+                return AuthMethodInfo(
+                    id: id,
+                    name: (m["name"] as? String) ?? id,
+                    description: (m["description"] as? String) ?? ""
+                )
+            }
+            emit(.initialized(agentName: name, agentVersion: version, authMethods: authMethods))
+
+        case .authenticate(let methodId):
+            emit(.authSucceeded(methodId))
+
+        case .logout:
+            emit(.loggedOut)
+
+        case .closeSession:
+            break
 
         case .newSession:
             let sid = (result["sessionId"] as? String) ?? ""
@@ -482,9 +577,11 @@ final class ACPClient {
             emit(.userMessageChunk(sessionId: sid, text: text, images: images))
 
         case "agent_message_chunk":
-            let text = extractText(u["content"])
-            if !text.isEmpty {
-                emit(.agentMessageChunk(sessionId: sid, text: text))
+            let content = u["content"]
+            let text = extractText(content)
+            let images = extractImages(content)
+            if !text.isEmpty || !images.isEmpty {
+                emit(.agentMessageChunk(sessionId: sid, text: text, images: images))
             }
 
         case "agent_thought_chunk":
@@ -493,26 +590,54 @@ final class ACPClient {
                 emit(.agentThoughtChunk(sessionId: sid, text: text))
             }
 
+        case "plan":
+            let rawEntries = u["entries"] as? [[String: Any]] ?? []
+            let entries: [PlanEntry] = rawEntries.compactMap { e in
+                guard let content = e["content"] as? String, !content.isEmpty else { return nil }
+                return PlanEntry(
+                    content: content,
+                    priority: (e["priority"] as? String) ?? "medium",
+                    status: (e["status"] as? String) ?? "pending"
+                )
+            }
+            emit(.planUpdated(sessionId: sid, entries: entries))
+
         case "tool_call":
             let callId = (u["toolCallId"] as? String) ?? UUID().uuidString
             let title = (u["title"] as? String) ?? (u["name"] as? String) ?? "工具调用"
             let tKind = (u["kind"] as? String) ?? "other"
             let status = (u["status"] as? String) ?? "in_progress"
+            let inputPreview = extractToolInputPreview(u)
             let out = extractToolOutput(u)
+            let diffs = extractToolDiffs(u)
+            let locations = extractToolLocations(u)
             emit(.toolCall(
                 sessionId: sid,
-                tool: ToolActivity(id: callId, title: title, kind: tKind, status: status, output: out)
+                tool: ToolActivity(
+                    id: callId,
+                    title: title,
+                    kind: tKind,
+                    status: status,
+                    inputPreview: inputPreview,
+                    output: out,
+                    diffs: diffs,
+                    locations: locations
+                )
             ))
 
         case "tool_call_update":
             let callId = (u["toolCallId"] as? String) ?? ""
             guard !callId.isEmpty else { return }
+            let inputPreview = extractToolInputPreview(u)
             emit(.toolCallUpdate(
                 sessionId: sid,
                 callId: callId,
                 title: u["title"] as? String,
                 status: u["status"] as? String,
-                output: extractToolOutput(u)
+                inputPreview: inputPreview.isEmpty ? nil : inputPreview,
+                output: extractToolOutput(u),
+                diffs: extractToolDiffs(u),
+                locations: extractToolLocations(u)
             ))
 
         case "available_commands_update":
@@ -680,17 +805,58 @@ final class ACPClient {
         return urls
     }
 
+    private func extractToolInputPreview(_ u: [String: Any]) -> String {
+        guard let raw = u["rawInput"] else { return "" }
+        if let s = raw as? String {
+            return String(s.prefix(1200))
+        }
+        if let data = try? JSONSerialization.data(withJSONObject: raw, options: [.prettyPrinted, .sortedKeys]),
+           let str = String(data: data, encoding: .utf8) {
+            return String(str.prefix(1200))
+        }
+        return ""
+    }
+
+    private func extractToolDiffs(_ u: [String: Any]) -> [ToolDiff] {
+        guard let content = u["content"] as? [[String: Any]] else { return [] }
+        return content.compactMap { item in
+            guard (item["type"] as? String) == "diff",
+                  let path = item["path"] as? String
+            else { return nil }
+            let oldText = (item["oldText"] as? String) ?? ""
+            let newText = (item["newText"] as? String) ?? ""
+            return ToolDiff(path: path, oldText: oldText, newText: newText)
+        }
+    }
+
+    private func extractToolLocations(_ u: [String: Any]) -> [ToolLocation] {
+        guard let locs = u["locations"] as? [[String: Any]] else { return [] }
+        return locs.compactMap { loc in
+            guard let path = loc["path"] as? String, !path.isEmpty else { return nil }
+            let line = loc["line"] as? Int
+            return ToolLocation(path: path, line: line)
+        }
+    }
+
     private func extractToolOutput(_ u: [String: Any]) -> String {
         if let content = u["content"] as? [[String: Any]] {
             let parts = content.compactMap { item -> String? in
+                if (item["type"] as? String) == "diff" { return nil }
                 if let inner = item["content"] as? [String: Any] {
                     return inner["text"] as? String
                 }
                 return item["text"] as? String
             }
-            if !parts.isEmpty { return parts.joined(separator: "\n") }
+            if !parts.isEmpty { return String(parts.joined(separator: "\n").prefix(4000)) }
         }
-        if let rawOut = u["rawOutput"] as? String { return rawOut }
+        if let rawOut = u["rawOutput"] as? String {
+            return String(rawOut.prefix(4000))
+        }
+        if let rawOut = u["rawOutput"],
+           let data = try? JSONSerialization.data(withJSONObject: rawOut, options: [.prettyPrinted]),
+           let str = String(data: data, encoding: .utf8) {
+            return String(str.prefix(4000))
+        }
         return ""
     }
 

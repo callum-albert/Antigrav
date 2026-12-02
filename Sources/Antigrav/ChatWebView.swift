@@ -61,6 +61,7 @@ struct ChatWebView: NSViewRepresentable {
     let isGenerating: Bool
     let theme: ReadingTheme
     let fontSize: Int
+    var onRegenerate: (() -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -77,6 +78,7 @@ struct ChatWebView: NSViewRepresentable {
         webView.allowsBackForwardNavigationGestures = false
 
         context.coordinator.webView = webView
+        context.coordinator.onRegenerate = onRegenerate
 
         let htmlURL = Bundle.main.url(forResource: "chat", withExtension: "html")
             ?? Bundle.module.url(forResource: "chat", withExtension: "html")
@@ -87,8 +89,10 @@ struct ChatWebView: NSViewRepresentable {
     }
 
     func updateNSView(_ webView: WKWebView, context: Context) {
-        context.coordinator.scheduleSync(
+        context.coordinator.onRegenerate = onRegenerate
+        context.coordinator.syncIfNeeded(
             messages: messages,
+            renderTick: renderTick,
             isGenerating: isGenerating,
             theme: theme.rawValue,
             fontSize: fontSize
@@ -97,14 +101,29 @@ struct ChatWebView: NSViewRepresentable {
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         weak var webView: WKWebView?
+        var onRegenerate: (() -> Void)?
+
         private var isLoaded = false
         private var pendingWork: DispatchWorkItem?
-        private var lastPayload: (messages: [ChatMessage], isGenerating: Bool, theme: String, fontSize: Int)?
+
+        private struct SyncFingerprint: Equatable {
+            let renderTick: Int
+            let isGenerating: Bool
+            let theme: String
+            let fontSize: Int
+        }
+
+        private var lastFingerprint: SyncFingerprint?
+        private var lastSyncedTheme: String?
+        private var lastSyncedFontSize: Int?
+        private var lastSyncedMessageIds: [String] = []
+        private var latestSnapshot: (messages: [ChatMessage], isGenerating: Bool, theme: String, fontSize: Int)?
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             isLoaded = true
-            if let p = lastPayload {
-                pushToWeb(messages: p.messages, isGenerating: p.isGenerating, theme: p.theme, fontSize: p.fontSize)
+            lastSyncedMessageIds = []
+            if let s = latestSnapshot {
+                pushFullState(messages: s.messages, isGenerating: s.isGenerating, theme: s.theme, fontSize: s.fontSize)
             }
         }
 
@@ -126,30 +145,103 @@ struct ChatWebView: NSViewRepresentable {
                   let action = body["action"] as? String
             else { return }
 
-            if action == "copy", let text = body["text"] as? String {
-                let pb = NSPasteboard.general
-                pb.clearContents()
-                pb.setString(text, forType: .string)
-            } else if action == "open", let raw = body["url"] as? String, let url = URL(string: raw) {
-                NSWorkspace.shared.open(url)
+            switch action {
+            case "copy":
+                if let text = body["text"] as? String {
+                    let pb = NSPasteboard.general
+                    pb.clearContents()
+                    pb.setString(text, forType: .string)
+                }
+            case "open":
+                if let raw = body["url"] as? String {
+                    if raw.hasPrefix("/") {
+                        let url = URL(fileURLWithPath: raw)
+                        if (body["reveal"] as? Bool) == true {
+                            NSWorkspace.shared.activateFileViewerSelecting([url])
+                        } else {
+                            NSWorkspace.shared.open(url)
+                        }
+                    } else if let url = URL(string: raw) {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+            case "regenerate":
+                onRegenerate?()
+            default:
+                break
             }
         }
 
-        func scheduleSync(messages: [ChatMessage], isGenerating: Bool, theme: String, fontSize: Int) {
-            lastPayload = (messages, isGenerating, theme, fontSize)
+        func syncIfNeeded(
+            messages: [ChatMessage],
+            renderTick: Int,
+            isGenerating: Bool,
+            theme: String,
+            fontSize: Int
+        ) {
+            let fp = SyncFingerprint(
+                renderTick: renderTick,
+                isGenerating: isGenerating,
+                theme: theme,
+                fontSize: fontSize
+            )
+            // Zero-cost fast path: skip completely if typing/hovering/timer tick didn't touch chat state
+            guard fp != lastFingerprint else { return }
+            lastFingerprint = fp
+            latestSnapshot = (messages, isGenerating, theme, fontSize)
             guard isLoaded else { return }
 
             pendingWork?.cancel()
+
+            // Fast delta path when streaming into the last message
+            let currentIds = messages.map(\.id)
+            let canDeltaPatch = isGenerating
+                && !messages.isEmpty
+                && currentIds == lastSyncedMessageIds
+                && theme == lastSyncedTheme
+                && fontSize == lastSyncedFontSize
+
+            let delay: TimeInterval = canDeltaPatch ? 0.032 : 0.0
             let work = DispatchWorkItem { [weak self] in
-                guard let self else { return }
-                self.pushToWeb(messages: messages, isGenerating: isGenerating, theme: theme, fontSize: fontSize)
+                guard let self, let snap = self.latestSnapshot else { return }
+                let snapIds = snap.messages.map(\.id)
+                if snap.isGenerating
+                    && !snap.messages.isEmpty
+                    && snapIds == self.lastSyncedMessageIds
+                    && snap.theme == self.lastSyncedTheme
+                    && snap.fontSize == self.lastSyncedFontSize,
+                   let lastMsg = snap.messages.last {
+                    self.pushDeltaLastMessage(lastMsg, isGenerating: snap.isGenerating)
+                } else {
+                    self.pushFullState(
+                        messages: snap.messages,
+                        isGenerating: snap.isGenerating,
+                        theme: snap.theme,
+                        fontSize: snap.fontSize
+                    )
+                }
             }
             pendingWork = work
-            // Subtle 40ms debounce for silky 25fps streaming updates without DOM thrashing
-            DispatchQueue.main.asyncAfter(deadline: .now() + (isGenerating ? 0.04 : 0.0), execute: work)
+            if delay > 0 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+            } else {
+                work.perform()
+            }
         }
 
-        private func pushToWeb(messages: [ChatMessage], isGenerating: Bool, theme: String, fontSize: Int) {
+        private func pushDeltaLastMessage(_ message: ChatMessage, isGenerating: Bool) {
+            guard let webView else { return }
+            struct DeltaPayload: Encodable {
+                let message: ChatMessage
+                let isGenerating: Bool
+            }
+            guard let data = try? JSONEncoder().encode(DeltaPayload(message: message, isGenerating: isGenerating)),
+                  let json = String(data: data, encoding: .utf8)
+            else { return }
+            webView.evaluateJavaScript("window.patchLastMessage(\(json));", completionHandler: nil)
+        }
+
+        private func pushFullState(messages: [ChatMessage], isGenerating: Bool, theme: String, fontSize: Int) {
             guard let webView else { return }
             struct Payload: Encodable {
                 let messages: [ChatMessage]
@@ -167,6 +259,9 @@ struct ChatWebView: NSViewRepresentable {
                   let json = String(data: data, encoding: .utf8)
             else { return }
 
+            lastSyncedMessageIds = messages.map(\.id)
+            lastSyncedTheme = theme
+            lastSyncedFontSize = fontSize
             webView.evaluateJavaScript("window.renderState(\(json));", completionHandler: nil)
         }
     }

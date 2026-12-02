@@ -1,12 +1,25 @@
 import AppKit
 import Foundation
 import SwiftUI
+import UniformTypeIdentifiers
 import UserNotifications
 
 @MainActor
 final class AppViewModel: ObservableObject {
     @Published var workspacePath: String {
-        didSet { UserDefaults.standard.set(workspacePath, forKey: "antigrav.workspace") }
+        didSet {
+            UserDefaults.standard.set(workspacePath, forKey: "antigrav.workspace")
+            refreshWorkspaceFiles()
+        }
+    }
+    @Published var additionalDirectories: [String] {
+        didSet { UserDefaults.standard.set(additionalDirectories, forKey: "antigrav.additionalDirs") }
+    }
+    @Published var customSystemPrompt: String {
+        didSet { UserDefaults.standard.set(customSystemPrompt, forKey: "antigrav.customSystemPrompt") }
+    }
+    @Published var notificationsEnabled: Bool {
+        didSet { UserDefaults.standard.set(notificationsEnabled, forKey: "antigrav.notificationsEnabled") }
     }
     @Published var readingTheme: ReadingTheme {
         didSet { UserDefaults.standard.set(readingTheme.rawValue, forKey: "antigrav.theme") }
@@ -18,6 +31,7 @@ final class AppViewModel: ObservableObject {
     @Published var isConnected: Bool = false
     @Published var statusText: String = "正在连接 agy acp…"
     @Published var errorBanner: String?
+    @Published var authMethods: [AuthMethodInfo] = []
 
     @Published var sessions: [SessionSummary] = []
     @Published var searchQuery: String = ""
@@ -26,10 +40,12 @@ final class AppViewModel: ObservableObject {
     @Published var sidebarWidth: CGFloat {
         didSet { UserDefaults.standard.set(Double(sidebarWidth), forKey: "antigrav.sidebarWidth") }
     }
+    @Published var showQuickSwitcher: Bool = false
 
     @Published var activeSessionId: String?
     @Published var activeSessionTitle: String = "新对话"
     @Published var messages: [ChatMessage] = []
+    @Published var planEntries: [PlanEntry] = []
     @Published var renderTick: Int = 0
     @Published var isGenerating: Bool = false
     @Published var liveElapsedSeconds: Double = 0
@@ -49,9 +65,14 @@ final class AppViewModel: ObservableObject {
 
     @Published var availableCommands: [SlashCommandInfo] = []
     @Published var selectedSlashIndex: Int = 0
+    @Published var workspaceFiles: [WorkspaceFileCandidate] = []
+    @Published var selectedMentionIndex: Int = 0
 
     @Published var draftText: String = "" {
-        didSet { selectedSlashIndex = 0 }
+        didSet {
+            selectedSlashIndex = 0
+            selectedMentionIndex = 0
+        }
     }
     @Published var attachedImages: [AttachedImage] = []
     @Published var attachedFiles: [AttachedFile] = []
@@ -88,6 +109,17 @@ final class AppViewModel: ObservableObject {
             self.workspacePath = savedWs
         } else {
             self.workspacePath = FileManager.default.homeDirectoryForCurrentUser.path
+        }
+
+        let savedAddDirs = (UserDefaults.standard.stringArray(forKey: "antigrav.additionalDirs") ?? [])
+            .filter { FileManager.default.fileExists(atPath: $0) }
+        self.additionalDirectories = savedAddDirs
+
+        self.customSystemPrompt = UserDefaults.standard.string(forKey: "antigrav.customSystemPrompt") ?? ""
+        if UserDefaults.standard.object(forKey: "antigrav.notificationsEnabled") != nil {
+            self.notificationsEnabled = UserDefaults.standard.bool(forKey: "antigrav.notificationsEnabled")
+        } else {
+            self.notificationsEnabled = true
         }
 
         let savedTheme = UserDefaults.standard.string(forKey: "antigrav.theme") ?? ReadingTheme.system.rawValue
@@ -127,6 +159,7 @@ final class AppViewModel: ObservableObject {
             self?.handleEvent(event)
         }
         installShortcutMonitor()
+        refreshWorkspaceFiles()
         connect()
     }
 
@@ -144,12 +177,29 @@ final class AppViewModel: ObservableObject {
                 return nil
             }
 
-            // Esc closes image preview lightbox if open
-            if self.previewImage != nil && event.keyCode == 53 && mods.isEmpty {
+            // Cmd + K: toggle Quick Switcher
+            if mods == .command,
+               event.charactersIgnoringModifiers?.lowercased() == "k" {
                 Task { @MainActor [weak self] in
-                    self?.previewImage = nil
+                    self?.showQuickSwitcher.toggle()
                 }
                 return nil
+            }
+
+            // Esc closes Quick Switcher or image preview lightbox if open
+            if event.keyCode == 53 && mods.isEmpty {
+                if self.showQuickSwitcher {
+                    Task { @MainActor [weak self] in
+                        self?.showQuickSwitcher = false
+                    }
+                    return nil
+                }
+                if self.previewImage != nil {
+                    Task { @MainActor [weak self] in
+                        self?.previewImage = nil
+                    }
+                    return nil
+                }
             }
 
             // When a permission prompt is visible: Enter approves, Esc cancels
@@ -165,6 +215,26 @@ final class AppViewModel: ObservableObject {
                     Task { @MainActor [weak self] in
                         self?.answerPermission(nil)
                     }
+                    return nil
+                }
+            }
+
+            // @ File mention autocomplete keyboard navigation
+            if self.isAtMentionVisible {
+                if event.keyCode == 126 { // Up arrow
+                    Task { @MainActor [weak self] in self?.moveMentionSelection(-1) }
+                    return nil
+                }
+                if event.keyCode == 125 { // Down arrow
+                    Task { @MainActor [weak self] in self?.moveMentionSelection(1) }
+                    return nil
+                }
+                if event.keyCode == 48 { // Tab
+                    Task { @MainActor [weak self] in self?.acceptSelectedMention() }
+                    return nil
+                }
+                if event.keyCode == 53 { // Esc
+                    Task { @MainActor [weak self] in self?.dismissAtMention() }
                     return nil
                 }
             }
@@ -190,6 +260,118 @@ final class AppViewModel: ObservableObject {
             }
 
             return event
+        }
+    }
+
+    // MARK: - @ File Mention Autocomplete
+
+    private var activeAtMentionRange: Range<String.Index>? {
+        guard let atIdx = draftText.lastIndex(of: "@") else { return nil }
+        // Must be at start or preceded by whitespace
+        if atIdx > draftText.startIndex {
+            let prev = draftText[draftText.index(before: atIdx)]
+            if !prev.isWhitespace && !prev.isNewline { return nil }
+        }
+        let after = draftText[draftText.index(after: atIdx)...]
+        if after.contains(where: { $0.isWhitespace || $0.isNewline }) { return nil }
+        return atIdx..<draftText.endIndex
+    }
+
+    var atMentionQuery: String? {
+        guard let range = activeAtMentionRange else { return nil }
+        return String(draftText[draftText.index(after: range.lowerBound)...])
+    }
+
+    var filteredMentionFiles: [WorkspaceFileCandidate] {
+        guard let q = atMentionQuery?.lowercased() else { return [] }
+        let all = workspaceFiles
+        if q.isEmpty { return Array(all.prefix(12)) }
+        let matched = all.filter {
+            $0.name.lowercased().contains(q) || $0.relativePath.lowercased().contains(q)
+        }
+        return Array(matched.prefix(12))
+    }
+
+    var isAtMentionVisible: Bool {
+        atMentionQuery != nil && !filteredMentionFiles.isEmpty
+    }
+
+    func moveMentionSelection(_ delta: Int) {
+        let count = filteredMentionFiles.count
+        guard count > 0 else { return }
+        selectedMentionIndex = (selectedMentionIndex + delta + count) % count
+    }
+
+    func acceptSelectedMention() {
+        let list = filteredMentionFiles
+        guard !list.isEmpty else { return }
+        let idx = min(max(0, selectedMentionIndex), list.count - 1)
+        applyAtMention(list[idx])
+    }
+
+    func applyAtMention(_ file: WorkspaceFileCandidate) {
+        if let range = activeAtMentionRange {
+            draftText.replaceSubrange(range, with: "")
+        }
+        let url = URL(fileURLWithPath: file.path)
+        _ = attachURLs([url])
+    }
+
+    func dismissAtMention() {
+        if let range = activeAtMentionRange {
+            draftText.replaceSubrange(range, with: "")
+        }
+    }
+
+    func refreshWorkspaceFiles() {
+        let rootPath = workspacePath
+        let extraDirs = additionalDirectories
+        Task.detached(priority: .utility) { [weak self] in
+            let ignored: Set<String> = [
+                ".git", "node_modules", ".build", "build", "dist", ".next",
+                "__pycache__", ".venv", "venv", "DerivedData", ".DS_Store", ".project-memory"
+            ]
+            var results: [WorkspaceFileCandidate] = []
+            let fm = FileManager.default
+
+            func scan(baseDir: String, prefix: String) {
+                guard results.count < 600 else { return }
+                let rootURL = URL(fileURLWithPath: baseDir)
+                guard let enumerator = fm.enumerator(
+                    at: rootURL,
+                    includingPropertiesForKeys: [.isDirectoryKey],
+                    options: [.skipsHiddenFiles]
+                ) else { return }
+
+                for case let url as URL in enumerator {
+                    if results.count >= 600 { break }
+                    let name = url.lastPathComponent
+                    if ignored.contains(name) {
+                        enumerator.skipDescendants()
+                        continue
+                    }
+                    let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                    if isDir { continue }
+                    let rel = url.path.replacingOccurrences(of: baseDir + "/", with: "")
+                    let displayRel = prefix.isEmpty ? rel : "\(prefix)/\(rel)"
+                    results.append(WorkspaceFileCandidate(
+                        path: url.path,
+                        relativePath: displayRel,
+                        name: name,
+                        isDirectory: false
+                    ))
+                }
+            }
+
+            scan(baseDir: rootPath, prefix: "")
+            for dir in extraDirs {
+                scan(baseDir: dir, prefix: URL(fileURLWithPath: dir).lastPathComponent)
+            }
+
+            let finalResults = results.sorted { $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending }
+            await MainActor.run { [weak self] in
+                self?.workspaceFiles = finalResults
+            }
         }
     }
 
@@ -337,6 +519,9 @@ final class AppViewModel: ObservableObject {
             return
         }
         let sid = item.id
+        if activeSessionId == sid {
+            client.closeSession(sessionId: sid)
+        }
         Task.detached(priority: .userInitiated) { [weak self] in
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: agyPath)
@@ -348,7 +533,7 @@ final class AppViewModel: ObservableObject {
                 proc.waitUntilExit()
                 let ok = proc.terminationStatus == 0
                 let errMsg = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-                await MainActor.run {
+                await MainActor.run { [weak self] in
                     guard let self else { return }
                     if ok {
                         self.sessions.removeAll { $0.id == sid }
@@ -364,8 +549,9 @@ final class AppViewModel: ObservableObject {
                     }
                 }
             } catch {
-                await MainActor.run {
-                    self?.errorBanner = "删除会话失败：\(error.localizedDescription)"
+                let errDesc = error.localizedDescription
+                await MainActor.run { [weak self] in
+                    self?.errorBanner = "删除会话失败：\(errDesc)"
                 }
             }
         }
@@ -467,6 +653,9 @@ final class AppViewModel: ObservableObject {
     }
 
     func shutdown() {
+        if let sid = activeSessionId {
+            client.closeSession(sessionId: sid)
+        }
         client.stop()
     }
 
@@ -483,12 +672,17 @@ final class AppViewModel: ObservableObject {
         isLoadingHistory = false
         isGenerating = false
         messages = []
+        planEntries = []
         activeSessionTitle = "新对话"
         contextUsed = 0
         contextSize = 0
         resetSessionUsage()
         renderTick += 1
-        client.newSession(cwd: workspacePath)
+        client.newSession(
+            cwd: workspacePath,
+            additionalDirectories: additionalDirectories,
+            systemPromptAppend: customSystemPrompt
+        )
     }
 
     func selectSession(_ summary: SessionSummary) {
@@ -497,6 +691,7 @@ final class AppViewModel: ObservableObject {
         isLoadingHistory = true
         isGenerating = false
         messages = []
+        planEntries = []
         activeSessionId = summary.id
         activeSessionTitle = displayTitle(for: summary)
         contextUsed = 0
@@ -504,7 +699,89 @@ final class AppViewModel: ObservableObject {
         resetSessionUsage()
         renderTick += 1
         let targetCwd = summary.cwd.isEmpty ? workspacePath : summary.cwd
-        client.loadSession(sessionId: summary.id, cwd: targetCwd)
+        client.loadSession(
+            sessionId: summary.id,
+            cwd: targetCwd,
+            additionalDirectories: additionalDirectories
+        )
+    }
+
+    func addAdditionalDirectory() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = "添加附加目录"
+        panel.directoryURL = URL(fileURLWithPath: workspacePath)
+        if panel.runModal() == .OK, let url = panel.url {
+            let path = url.path
+            if path != workspacePath && !additionalDirectories.contains(path) {
+                additionalDirectories.append(path)
+                refreshWorkspaceFiles()
+            }
+        }
+    }
+
+    func removeAdditionalDirectory(_ path: String) {
+        additionalDirectories.removeAll { $0 == path }
+        refreshWorkspaceFiles()
+    }
+
+    func authenticate(methodId: String) {
+        guard isConnected else {
+            connect()
+            return
+        }
+        client.authenticate(methodId: methodId)
+    }
+
+    func logout() {
+        guard isConnected else { return }
+        client.logout()
+    }
+
+    func regenerateLastTurn() {
+        guard !isGenerating, let sid = activeSessionId, isConnected else { return }
+        guard let lastUser = messages.last(where: { $0.role == "user" }) else { return }
+        let text = lastUser.markdown.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        dispatchPrompt(sessionId: sid, text: text, images: [], files: [])
+    }
+
+    func exportActiveSessionMarkdown() {
+        guard !messages.isEmpty else { return }
+        var lines: [String] = ["# \(activeSessionTitle)", ""]
+        for m in messages {
+            if m.role == "user" {
+                lines.append("## User")
+                lines.append("")
+                lines.append(m.markdown)
+                lines.append("")
+            } else {
+                let label = m.modelName ?? "Antigravity"
+                lines.append("## \(label)")
+                lines.append("")
+                if !m.thinking.isEmpty {
+                    lines.append("<details><summary>思考过程</summary>\n\n\(m.thinking)\n\n</details>")
+                    lines.append("")
+                }
+                lines.append(m.markdown)
+                lines.append("")
+            }
+            lines.append("---")
+            lines.append("")
+        }
+        let content = lines.joined(separator: "\n")
+
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.plainText]
+        let safeTitle = activeSessionTitle
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: ":", with: "-")
+        panel.nameFieldStringValue = "\(safeTitle.isEmpty ? "conversation" : safeTitle).md"
+        if panel.runModal() == .OK, let url = panel.url {
+            try? content.write(to: url, atomically: true, encoding: .utf8)
+        }
     }
 
     private func resetSessionUsage() {
@@ -516,6 +793,11 @@ final class AppViewModel: ObservableObject {
     }
 
     func sendMessage() {
+        // If user hit Enter while @ mention autocomplete is open, accept the selected file:
+        if isAtMentionVisible {
+            acceptSelectedMention()
+            return
+        }
         // If user hit Enter while slash autocomplete is open on an exact/filtered command without args:
         if isSlashMenuVisible {
             let list = filteredSlashCommands
@@ -591,42 +873,38 @@ final class AppViewModel: ObservableObject {
     }
 
     private func dispatchPrompt(sessionId sid: String, text: String, images imgs: [AttachedImage], files: [AttachedFile]) {
-        var finalText = text
+        var displayMarkdown = text
         if !files.isEmpty {
-            let fileLines = files.map { "- \($0.path)" }.joined(separator: "\n")
-            let prefix = "请参考以下本地文件：\n\(fileLines)"
-            finalText = text.isEmpty ? prefix : "\(prefix)\n\n\(text)"
+            let fileBadges = files.map { "`@\($0.name)`" }.joined(separator: " ")
+            displayMarkdown = text.isEmpty ? fileBadges : "\(fileBadges)\n\n\(text)"
         }
 
         // Optimistically append user message + placeholder assistant bubble
         messages.append(
             ChatMessage(
                 role: "user",
-                markdown: finalText,
+                markdown: displayMarkdown,
                 images: imgs.map(\.dataUrl)
             )
         )
         messages.append(ChatMessage(role: "assistant", modelName: activeModelDisplayName))
+        planEntries = []
         startLiveTurnTimer()
         isGenerating = true
         renderTick += 1
 
-        client.sendPrompt(sessionId: sid, text: finalText, images: imgs)
+        client.sendPrompt(sessionId: sid, text: text, images: imgs, files: files)
     }
 
     private func startLiveTurnTimer() {
         turnStartTime = Date()
         liveElapsedSeconds = 0
         liveTimer?.invalidate()
-        liveTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+        liveTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, self.isGenerating, let start = self.turnStartTime else { return }
-                let sec = Date().timeIntervalSince(start)
-                self.liveElapsedSeconds = sec
-                if let lastIdx = self.messages.indices.last, self.messages[lastIdx].role == "assistant" {
-                    self.messages[lastIdx].elapsedSeconds = sec
-                    self.renderTick += 1
-                }
+                // Only update native header timer; do NOT bump renderTick (avoids WebView IPC churn)
+                self.liveElapsedSeconds = Date().timeIntervalSince(start)
             }
         }
     }
@@ -646,6 +924,7 @@ final class AppViewModel: ObservableObject {
     }
 
     private func sendCompletionNotification(elapsed: Double?) {
+        guard notificationsEnabled else { return }
         guard Bundle.main.bundlePath.hasSuffix(".app") else { return }
         // Notify when app is in background or task took >= 4s
         guard !NSApp.isActive || (elapsed ?? 0) >= 4.0 else { return }
@@ -892,11 +1171,25 @@ final class AppViewModel: ObservableObject {
 
     private func handleEvent(_ event: ACPEvent) {
         switch event {
-        case .initialized(let name, let version):
+        case .initialized(let name, let version, let methods):
             isConnected = true
+            authMethods = methods
             statusText = version.isEmpty ? name : "\(name) \(version)"
             refreshSessions()
-            client.newSession(cwd: workspacePath)
+            client.newSession(
+                cwd: workspacePath,
+                additionalDirectories: additionalDirectories,
+                systemPromptAppend: customSystemPrompt
+            )
+
+        case .authSucceeded(let methodId):
+            errorBanner = nil
+            statusText = "已登录 (\(methodId))"
+            refreshSessions()
+
+        case .loggedOut:
+            accountTier = ""
+            statusText = "已退出登录"
 
         case .sessionReady(let sid, let opts, let availableModes, let mode, let tier, let isLoad):
             activeSessionId = sid
@@ -923,6 +1216,10 @@ final class AppViewModel: ObservableObject {
         case .availableCommandsUpdated(let cmds):
             availableCommands = cmds
 
+        case .planUpdated(let sid, let entries):
+            guard sid.isEmpty || sid == activeSessionId else { return }
+            planEntries = entries
+
         case .userMessageChunk(let sid, let text, let images):
             guard sid.isEmpty || sid == activeSessionId else { return }
             if isLoadingHistory {
@@ -932,17 +1229,22 @@ final class AppViewModel: ObservableObject {
                 } else {
                     messages.append(ChatMessage(role: "user", markdown: text, images: images))
                 }
-                renderTick += 1
+                // Defer renderTick until .sessionReady(isLoad: true) completes — instant history loading!
             }
 
-        case .agentMessageChunk(let sid, let text):
+        case .agentMessageChunk(let sid, let text, let images):
             guard sid.isEmpty || sid == activeSessionId else { return }
             if !isLoadingHistory && turnStartTime == nil {
                 startLiveTurnTimer()
             }
             ensureAssistantMessage()
             messages[messages.count - 1].markdown += text
-            renderTick += 1
+            if !images.isEmpty {
+                messages[messages.count - 1].images.append(contentsOf: images)
+            }
+            if !isLoadingHistory {
+                renderTick += 1
+            }
 
         case .agentThoughtChunk(let sid, let text):
             guard sid.isEmpty || sid == activeSessionId else { return }
@@ -951,7 +1253,9 @@ final class AppViewModel: ObservableObject {
             }
             ensureAssistantMessage()
             messages[messages.count - 1].thinking += text
-            renderTick += 1
+            if !isLoadingHistory {
+                renderTick += 1
+            }
 
         case .toolCall(let sid, let tool):
             guard sid.isEmpty || sid == activeSessionId else { return }
@@ -963,18 +1267,25 @@ final class AppViewModel: ObservableObject {
                 tools.append(tool)
             }
             messages[messages.count - 1].tools = tools
-            renderTick += 1
+            if !isLoadingHistory {
+                renderTick += 1
+            }
 
-        case .toolCallUpdate(let sid, let callId, let title, let status, let output):
+        case .toolCallUpdate(let sid, let callId, let title, let status, let inputPreview, let output, let diffs, let locations):
             guard sid.isEmpty || sid == activeSessionId else { return }
             ensureAssistantMessage()
             var tools = messages[messages.count - 1].tools
             if let idx = tools.firstIndex(where: { $0.id == callId }) {
-                if let title { tools[idx].title = title }
-                if let status { tools[idx].status = status }
+                if let title, !title.isEmpty { tools[idx].title = title }
+                if let status, !status.isEmpty { tools[idx].status = status }
+                if let inputPreview, !inputPreview.isEmpty { tools[idx].inputPreview = inputPreview }
                 if let output, !output.isEmpty { tools[idx].output = output }
+                if !diffs.isEmpty { tools[idx].diffs = diffs }
+                if !locations.isEmpty { tools[idx].locations = locations }
                 messages[messages.count - 1].tools = tools
-                renderTick += 1
+                if !isLoadingHistory {
+                    renderTick += 1
+                }
             }
 
         case .configUpdated(let opts):
