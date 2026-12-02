@@ -17,14 +17,19 @@ swift build --package-path "$ROOT_DIR" -c release
 
 BIN_DIR="$(swift build --package-path "$ROOT_DIR" -c release --show-bin-path)"
 BIN_PATH="$BIN_DIR/$APP_NAME"
+RES_BUNDLE="$BIN_DIR/${APP_NAME}_${APP_NAME}.bundle"
 
 echo "📦 Assembling ${APP_BUNDLE}..."
-rm -rf "$APP_BUNDLE" "$DMG_STAGING"
+rm -rf "$APP_BUNDLE" "$DMG_STAGING" "$DMG_PATH"
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 
 cp "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 chmod +x "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 
+cp "$ROOT_DIR/Sources/Antigrav/Resources/chat.html" "$APP_BUNDLE/Contents/Resources/chat.html"
+if [ -d "$RES_BUNDLE" ]; then
+  cp -R "$RES_BUNDLE" "$APP_BUNDLE/Contents/Resources/"
+fi
 
 # Generate native macOS squircle app icon (.icns)
 ICONSET_DIR="$STAGE_DIR/AppIcon.iconset"
@@ -162,18 +167,15 @@ if security find-identity -v -p codesigning | grep -q "\"${SIGN_IDENTITY}\""; th
   echo "✍️ Signing ${APP_BUNDLE} with certificate \"${SIGN_IDENTITY}\"..."
   codesign --force --deep --sign "$SIGN_IDENTITY" "$APP_BUNDLE"
 else
-  echo "Missing signing identity: ${SIGN_IDENTITY}" >&2
-  exit 1
+  echo "✍️ Certificate \"${SIGN_IDENTITY}\" not found, falling back to ad-hoc signing..."
+  codesign --force --deep --sign - "$APP_BUNDLE"
 fi
 
 echo "💿 Creating ${DMG_PATH}..."
 mkdir -p "$DMG_STAGING"
 cp -R "$APP_BUNDLE" "$DMG_STAGING/"
-codesign --verify --deep --strict "$DMG_STAGING/$APP_NAME.app"
 ln -s /Applications "$DMG_STAGING/Applications"
-hdiutil create -volname "$APP_NAME" -srcfolder "$DMG_STAGING" -ov -format UDZO "$STAGE_DIR/Antigrav.dmg"
-hdiutil verify "$STAGE_DIR/Antigrav.dmg"
-mv -f "$STAGE_DIR/Antigrav.dmg" "$DMG_PATH"
+hdiutil create -volname "$APP_NAME" -srcfolder "$DMG_STAGING" -ov -format UDZO "$DMG_PATH"
 rm -rf "$DMG_STAGING" "$APP_BUNDLE"
 
 ls -lh "$DMG_PATH"

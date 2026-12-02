@@ -103,8 +103,16 @@ struct ContentView: View {
                     .ignoresSafeArea(.container, edges: .top)
 
                 if vm.documentPanelVisible && !vm.btwVisible {
-                    Divider()
-                    WorkspacePanel(vm: vm, store: vm.documents).frame(width: 380)
+                    Rectangle()
+                        .fill(Color.primary.opacity(effectiveTheme == .dark ? 0.14 : 0.09))
+                        .frame(width: 1)
+                        .ignoresSafeArea(.container, edges: .top)
+
+                    WorkspacePanel(vm: vm, store: vm.documents)
+                        .frame(width: 390)
+                        .clipped()
+                        .ignoresSafeArea(.container, edges: .top)
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
                 }
                 if vm.btwVisible {
                     Rectangle()
@@ -502,25 +510,43 @@ struct ContentView: View {
                     .padding(.vertical, 2)
                     .background(Color.primary.opacity(0.05), in: Capsule())
                 }
-                Button { vm.btwVisible = false; vm.documentPanelVisible.toggle() } label: { Image(systemName: "folder") }.buttonStyle(.plain).help("工作区文件")
                 Spacer()
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        vm.btwVisible = false
+                        vm.documentPanelVisible.toggle()
+                    }
+                } label: {
+                    Image(systemName: vm.documentPanelVisible ? "sidebar.right" : "doc.text.magnifyingglass")
+                        .font(.system(size: 13))
+                        .foregroundStyle(vm.documentPanelVisible ? Color.accentColor : Color.secondary)
+                        .frame(width: 26, height: 24)
+                }
+                .buttonStyle(.plain)
+                .help("工作区文件与文档预览")
             }
             .frame(height: 38)
             .padding(.leading, vm.sidebarVisible ? 18 : 114)
             .padding(.trailing, 18)
 
             ZStack(alignment: .bottom) {
-                NativeChatView(
+                ChatWebView(
                     messages: vm.messages,
-                    root: URL(fileURLWithPath: vm.workspacePath, isDirectory: true),
-                    openFile: { vm.documents.open($0); vm.documentPanelVisible = true; vm.btwVisible = false },
+                    renderTick: vm.renderTick,
                     isGenerating: vm.isGenerating,
                     theme: effectiveTheme,
                     fontSize: vm.fontSize,
                     showThinking: vm.showThinking,
                     onRegenerate: { vm.regenerateLastTurn() },
-                    onPreviewImage: { img in vm.previewImage = img }
-                ).id(vm.activeSessionId)
+                    onPreviewImage: { img in vm.previewImage = img },
+                    onOpenFile: { url in
+                        vm.documents.open(url)
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            vm.btwVisible = false
+                            vm.documentPanelVisible = true
+                        }
+                    }
+                )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                 // Floating top banners (update + error)
