@@ -207,6 +207,8 @@ final class UpdateManager: ObservableObject {
         rm -rf "$TARGET_APP"
         mv "$STAGED_APP" "$TARGET_APP"
         xattr -cr "$TARGET_APP" 2>/dev/null || true
+        touch "$TARGET_APP" 2>/dev/null || true
+        /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$TARGET_APP" 2>/dev/null || true
         open "$TARGET_APP"
         rm -rf "$WORK_DIR"
         """

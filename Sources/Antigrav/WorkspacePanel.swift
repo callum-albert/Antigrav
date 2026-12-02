@@ -83,6 +83,18 @@ final class DocumentStore: ObservableObject {
             self.error = error.localizedDescription
         }
     }
+
+    func pickAndOpenFile(initialDirectory: URL? = nil) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "打开文件"
+        panel.directoryURL = url?.deletingLastPathComponent() ?? initialDirectory
+        if panel.runModal() == .OK, let selected = panel.url {
+            open(selected)
+        }
+    }
 }
 
 // MARK: - Left Sidebar Workspace File Tree
@@ -155,11 +167,28 @@ struct WorkspaceFileTreeView: View {
                 }
             }
         } else {
-            List {
-                FolderContents(directory: rootURL, selectedURL: selectedURL, open: onOpen)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "folder.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Color.accentColor)
+                        Text(rootURL.lastPathComponent.isEmpty ? rootURL.path : rootURL.lastPathComponent)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .help(rootURL.path)
+
+                    FolderContents(directory: rootURL, selectedURL: selectedURL, open: onOpen)
+                }
+                .padding(.horizontal, 10)
+                .padding(.bottom, 10)
             }
-            .listStyle(.sidebar)
-            .scrollContentBackground(.hidden)
         }
     }
 }
@@ -206,11 +235,24 @@ private struct FolderContents: View {
             let isFolder = info?.isDirectory == true && info?.isPackage != true && info?.isSymbolicLink != true
             if isFolder {
                 DisclosureGroup {
-                    FolderContents(directory: file, selectedURL: selectedURL, open: open)
+                    VStack(alignment: .leading, spacing: 2) {
+                        FolderContents(directory: file, selectedURL: selectedURL, open: open)
+                    }
+                    .padding(.leading, 12)
                 } label: {
-                    Label(file.lastPathComponent, systemImage: "folder.fill")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(.primary.opacity(0.85))
+                    HStack(spacing: 6) {
+                        Image(systemName: "folder.fill")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 14)
+                        Text(file.lastPathComponent)
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(.primary.opacity(0.85))
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.vertical, 3)
+                    .padding(.horizontal, 6)
                 }
             } else {
                 let isSelected = file == selectedURL
@@ -221,20 +263,22 @@ private struct FolderContents: View {
                         Image(systemName: fileIconName(for: file))
                             .font(.system(size: 11.5))
                             .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                            .frame(width: 14)
                         Text(file.lastPathComponent)
                             .font(.system(size: 12.5, weight: isSelected ? .medium : .regular))
                             .foregroundStyle(isSelected ? Color.primary : Color.primary.opacity(0.85))
                             .lineLimit(1)
-                        Spacer()
+                        Spacer(minLength: 0)
                     }
+                    .padding(.vertical, 4)
+                    .padding(.horizontal, 8)
                     .contentShape(Rectangle())
+                    .background(
+                        isSelected ? Color.primary.opacity(0.08) : Color.clear,
+                        in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    )
                 }
                 .buttonStyle(.plain)
-                .listRowBackground(
-                    isSelected
-                        ? Color.primary.opacity(0.08)
-                        : Color.clear
-                )
             }
         }
     }
@@ -275,50 +319,55 @@ struct WorkspacePanel: View {
 
                 Spacer()
 
-                if let url = store.url {
-                    if store.editable {
-                        Button("保存") {
-                            store.save()
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.mini)
-                        .disabled(!store.dirty)
-                        .help("保存修改 (⌘S)")
-                    }
+                if store.url != nil, store.editable {
                     Button {
-                        NSWorkspace.shared.activateFileViewerSelecting([url])
+                        store.save()
                     } label: {
-                        Image(systemName: "folder")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 22, height: 22)
+                        Text("保存")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(store.dirty ? Color.accentColor : Color.secondary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
                     }
                     .buttonStyle(.plain)
-                    .help("在访达中显示")
-                    Button {
-                        NSWorkspace.shared.open(url)
-                    } label: {
-                        Image(systemName: "arrow.up.right.square")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 22, height: 22)
-                    }
-                    .buttonStyle(.plain)
-                    .help("用默认应用打开")
+                    .disabled(!store.dirty)
+                    .liquidGlassInteractiveCapsule()
+                    .help("保存修改 (⌘S)")
                 }
 
-                Button {
-                    withAnimation(.easeInOut(duration: 0.18)) {
-                        vm.documentPanelVisible = false
+                HStack(spacing: 2) {
+                    SidebarToolbarIconButton(
+                        systemName: "doc.badge.plus",
+                        helpText: "打开文件…"
+                    ) {
+                        store.pickAndOpenFile(initialDirectory: URL(fileURLWithPath: vm.workspacePath))
                     }
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 24, height: 24)
+                    if let url = store.url {
+                        SidebarToolbarIconButton(
+                            systemName: "folder",
+                            helpText: "在访达中显示"
+                        ) {
+                            NSWorkspace.shared.activateFileViewerSelecting([url])
+                        }
+                        SidebarToolbarIconButton(
+                            systemName: "arrow.up.right.square",
+                            helpText: "用默认应用打开"
+                        ) {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                    SidebarToolbarIconButton(
+                        systemName: "xmark",
+                        helpText: "关闭文档预览"
+                    ) {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            vm.documentPanelVisible = false
+                        }
+                    }
                 }
-                .buttonStyle(.plain)
-                .help("关闭文档预览")
+                .padding(.horizontal, 3)
+                .padding(.vertical, 1)
+                .liquidGlassInteractiveCapsule()
             }
             .frame(height: 38)
             .padding(.horizontal, 14)
@@ -371,6 +420,17 @@ struct WorkspacePanel: View {
                         .foregroundStyle(.tertiary)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 28)
+                    Button {
+                        store.pickAndOpenFile(initialDirectory: URL(fileURLWithPath: vm.workspacePath))
+                    } label: {
+                        Label("打开文件…", systemImage: "doc.badge.plus")
+                            .font(.system(size: 12, weight: .medium))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                    }
+                    .buttonStyle(.plain)
+                    .liquidGlassInteractiveCapsule()
+                    .padding(.top, 4)
                     Spacer()
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)

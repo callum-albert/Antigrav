@@ -424,7 +424,7 @@ struct ContentView: View {
                 }
             }
             .padding(2)
-            .background(Color.primary.opacity(0.045), in: Capsule())
+            .liquidGlassCapsule()
             .padding(.horizontal, 12)
             .padding(.bottom, 8)
 
@@ -445,6 +445,7 @@ struct ContentView: View {
                         }
                     }
                 )
+                .id(vm.workspacePath)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if vm.groupedSessions.isEmpty {
                 VStack(spacing: 8) {
@@ -531,12 +532,16 @@ struct ContentView: View {
                     .lineLimit(1)
                 Spacer()
                 if !vm.isConnected {
-                    Button("重连") {
+                    Button {
                         vm.connect()
+                    } label: {
+                        Text("重连")
+                            .font(.system(size: 11, weight: .medium))
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 3)
                     }
-                    .font(.system(size: 11))
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
+                    .buttonStyle(.plain)
+                    .liquidGlassInteractiveCapsule()
                 }
             }
             .padding(.horizontal, 14)
@@ -583,12 +588,54 @@ struct ContentView: View {
 
     private var detailView: some View {
         VStack(spacing: 0) {
-            // Ultra-clean minimalist title header (top-right completely empty)
+            // Ultra-clean minimalist title header
             HStack(spacing: 8) {
                 Text(vm.activeSessionTitle)
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(.primary.opacity(0.88))
                     .lineLimit(1)
+
+                Menu {
+                    Section(vm.workspacePath) {
+                        Button {
+                            vm.chooseWorkspace()
+                        } label: {
+                            Label("切换工作区目录…", systemImage: "folder.badge.plus")
+                        }
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.18)) {
+                                vm.sidebarVisible = true
+                                vm.sidebarTab = .files
+                            }
+                        } label: {
+                            Label("在左侧查看工作区文件", systemImage: "sidebar.left")
+                        }
+                        Button {
+                            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: vm.workspacePath)])
+                        } label: {
+                            Label("在访达中显示", systemImage: "arrow.up.forward.square")
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "folder")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(Color.accentColor)
+                        Text(vm.workspaceName.isEmpty ? vm.workspacePath : vm.workspaceName)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    .frame(maxWidth: 180)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 3.5)
+                    .liquidGlassInteractiveCapsule()
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help("当前工作区：\(vm.workspacePath)")
+
                 if vm.isGenerating {
                     HStack(spacing: 5) {
                         ProgressView()
@@ -601,22 +648,21 @@ struct ContentView: View {
                     }
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2)
-                    .background(Color.primary.opacity(0.05), in: Capsule())
+                    .liquidGlassCapsule()
                 }
                 Spacer()
-                Button {
+                SidebarToolbarIconButton(
+                    systemName: vm.documentPanelVisible ? "sidebar.right" : "doc.text.magnifyingglass",
+                    helpText: "工作区文件与文档预览"
+                ) {
                     withAnimation(.easeInOut(duration: 0.2)) {
                         vm.btwVisible = false
                         vm.documentPanelVisible.toggle()
                     }
-                } label: {
-                    Image(systemName: vm.documentPanelVisible ? "sidebar.right" : "doc.text.magnifyingglass")
-                        .font(.system(size: 13))
-                        .foregroundStyle(vm.documentPanelVisible ? Color.accentColor : Color.secondary)
-                        .frame(width: 26, height: 24)
                 }
-                .buttonStyle(.plain)
-                .help("工作区文件与文档预览")
+                .padding(.horizontal, 2)
+                .padding(.vertical, 1)
+                .liquidGlassInteractiveCapsule()
             }
             .frame(height: 38)
             .padding(.leading, vm.sidebarVisible ? 18 : 114)
@@ -1120,10 +1166,13 @@ struct ContentView: View {
                     vm.pickFilesFromPanel()
                 } label: {
                     Image(systemName: "paperclip")
-                        .font(.system(size: 14, weight: .medium))
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(.primary.opacity(0.82))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4.5)
+                        .liquidGlassInteractiveCapsule()
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
                 .help("添加文件或图片（支持拖拽与 ⌘V 粘贴截图）")
 
                 // Model selector
@@ -1491,7 +1540,7 @@ private final class WorkspaceHeaderHoverState: ObservableObject {
     @Published var isPlusHovered: Bool = false
 }
 
-private struct SidebarToolbarIconButton: View {
+struct SidebarToolbarIconButton: View {
     let systemName: String
     let helpText: String
     let action: () -> Void

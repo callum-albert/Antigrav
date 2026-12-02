@@ -107,6 +107,8 @@ SWIFT
 iconutil -c icns "$ICONSET_DIR" -o "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
 rm -rf "$ICONSET_DIR"
 
+BUILD_NUMBER="${BUILD_NUMBER:-$(date +%Y%m%d%H%M%S)}"
+
 cat > "$APP_BUNDLE/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -117,7 +119,7 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<PLIST
     <key>CFBundleExecutable</key>
     <string>Antigrav</string>
     <key>CFBundleIconFile</key>
-    <string>AppIcon</string>
+    <string>AppIcon.icns</string>
     <key>CFBundleIdentifier</key>
     <string>com.callum.antigrav</string>
     <key>CFBundleInfoDictionaryVersion</key>
@@ -131,7 +133,7 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<PLIST
     <key>CFBundleShortVersionString</key>
     <string>${VERSION}</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>${BUILD_NUMBER}</string>
     <key>LSMinimumSystemVersion</key>
     <string>15.0</string>
     <key>NSHighResolutionCapable</key>
@@ -144,6 +146,7 @@ PLIST
 
 SIGN_IDENTITY="${CODESIGN_IDENTITY:-Antigrav Local Dev}"
 xattr -cr "$APP_BUNDLE"
+touch "$APP_BUNDLE"
 if security find-identity -v -p codesigning | grep -q "\"${SIGN_IDENTITY}\""; then
   echo "✍️ Signing ${APP_BUNDLE} with certificate \"${SIGN_IDENTITY}\"..."
   codesign --force --deep --sign "$SIGN_IDENTITY" "$APP_BUNDLE"

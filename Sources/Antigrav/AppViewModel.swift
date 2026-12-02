@@ -524,15 +524,11 @@ final class AppViewModel: ObservableObject {
             )
         }
 
-        // Pin the workspace group containing the active session (or current workspace) to the top
         groups.sort { a, b in
-            if a.containsActive != b.containsActive { return a.containsActive }
-            let aCurrent = a.cwd == workspacePath
-            let bCurrent = b.cwd == workspacePath
-            if aCurrent != bCurrent { return aCurrent }
             let aTime = a.sessions.first?.updatedAt ?? .distantPast
             let bTime = b.sessions.first?.updatedAt ?? .distantPast
-            return aTime > bTime
+            if aTime != bTime { return aTime > bTime }
+            return a.cwd < b.cwd
         }
         return groups
     }
@@ -835,6 +831,10 @@ final class AppViewModel: ObservableObject {
         if summary.id == activeSessionId && !messages.isEmpty { return }
         saveActiveSessionCache()
 
+        let targetCwd = summary.cwd.isEmpty ? workspacePath : summary.cwd
+        if targetCwd != workspacePath && FileManager.default.fileExists(atPath: targetCwd) {
+            workspacePath = targetCwd
+        }
         activeSessionId = summary.id
         activeSessionTitle = displayTitle(for: summary)
         queuedMessages = queuedMessagesBySession[summary.id] ?? []
@@ -860,7 +860,6 @@ final class AppViewModel: ObservableObject {
         contextSize = 0
         resetSessionUsage()
         renderTick += 1
-        let targetCwd = summary.cwd.isEmpty ? workspacePath : summary.cwd
         client.loadSession(
             sessionId: summary.id,
             cwd: targetCwd,

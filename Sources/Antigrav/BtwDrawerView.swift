@@ -14,28 +14,25 @@ struct BtwDrawerView: View {
                 Text("/btw 旁路对话")
                     .font(.system(size: 13, weight: .semibold))
                 Spacer()
-                if !vm.btwMessages.isEmpty {
-                    Button {
-                        vm.resetBtwSession()
-                    } label: {
-                        Image(systemName: "trash")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 24, height: 24)
+                HStack(spacing: 2) {
+                    if !vm.btwMessages.isEmpty {
+                        SidebarToolbarIconButton(
+                            systemName: "trash",
+                            helpText: "清空本次 /btw 对话"
+                        ) {
+                            vm.resetBtwSession()
+                        }
                     }
-                    .buttonStyle(.plain)
-                    .help("清空本次 /btw 对话")
+                    SidebarToolbarIconButton(
+                        systemName: "xmark",
+                        helpText: "关闭右侧边栏 (⌘B)"
+                    ) {
+                        vm.closeBtwDrawer()
+                    }
                 }
-                Button {
-                    vm.closeBtwDrawer()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 24, height: 24)
-                }
-                .buttonStyle(.plain)
-                .help("关闭右侧边栏 (⌘B)")
+                .padding(.horizontal, 3)
+                .padding(.vertical, 1)
+                .liquidGlassInteractiveCapsule()
             }
             .frame(height: 38)
             .padding(.horizontal, 14)
