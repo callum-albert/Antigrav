@@ -102,6 +102,10 @@ struct ContentView: View {
                     .background(themeBaseColor.ignoresSafeArea(.all))
                     .ignoresSafeArea(.container, edges: .top)
 
+                if vm.documentPanelVisible && !vm.btwVisible {
+                    Divider()
+                    WorkspacePanel(vm: vm, store: vm.documents).frame(width: 380)
+                }
                 if vm.btwVisible {
                     Rectangle()
                         .fill(Color.primary.opacity(effectiveTheme == .dark ? 0.14 : 0.09))
@@ -498,6 +502,7 @@ struct ContentView: View {
                     .padding(.vertical, 2)
                     .background(Color.primary.opacity(0.05), in: Capsule())
                 }
+                Button { vm.btwVisible = false; vm.documentPanelVisible.toggle() } label: { Image(systemName: "folder") }.buttonStyle(.plain).help("工作区文件")
                 Spacer()
             }
             .frame(height: 38)
@@ -505,16 +510,17 @@ struct ContentView: View {
             .padding(.trailing, 18)
 
             ZStack(alignment: .bottom) {
-                ChatWebView(
+                NativeChatView(
                     messages: vm.messages,
-                    renderTick: vm.renderTick,
+                    root: URL(fileURLWithPath: vm.workspacePath, isDirectory: true),
+                    openFile: { vm.documents.open($0); vm.documentPanelVisible = true; vm.btwVisible = false },
                     isGenerating: vm.isGenerating,
                     theme: effectiveTheme,
                     fontSize: vm.fontSize,
                     showThinking: vm.showThinking,
                     onRegenerate: { vm.regenerateLastTurn() },
                     onPreviewImage: { img in vm.previewImage = img }
-                )
+                ).id(vm.activeSessionId)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                 // Floating top banners (update + error)

@@ -6,6 +6,8 @@ import UserNotifications
 
 @MainActor
 final class AppViewModel: ObservableObject {
+    @Published var documentPanelVisible = false
+    let documents = DocumentStore()
     @Published var workspacePath: String {
         didSet {
             UserDefaults.standard.set(workspacePath, forKey: "antigrav.workspace")

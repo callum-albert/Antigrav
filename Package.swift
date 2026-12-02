@@ -13,9 +13,6 @@ let package = Package(
         .executableTarget(
             name: "Antigrav",
             path: "Sources/Antigrav",
-            resources: [
-                .copy("Resources/chat.html")
-            ],
             swiftSettings: [
                 .swiftLanguageMode(.v5)
             ]

@@ -80,8 +80,8 @@ struct AntigravApp: App {
                 .disabled(vm.messages.isEmpty)
             }
             CommandGroup(after: .sidebar) {
-                Button("切换侧边栏") {
-                    vm.toggleSidebar()
+                Button(vm.documentPanelVisible && !vm.btwVisible && vm.documents.editable ? "保存工作区文档" : "切换侧边栏") {
+                    if vm.documentPanelVisible && !vm.btwVisible && vm.documents.editable { vm.documents.save() } else { vm.toggleSidebar() }
                 }
                 .keyboardShortcut("s", modifiers: .command)
 
