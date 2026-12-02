@@ -31,15 +31,22 @@ if [ -d "$RES_BUNDLE" ]; then
   cp -R "$RES_BUNDLE" "$APP_BUNDLE/Contents/Resources/"
 fi
 
-# Generate native macOS squircle app icon (.icns)
+# Generate native macOS squircle app icon (.icns) from AppIconSource.png
 ICONSET_DIR="$STAGE_DIR/AppIcon.iconset"
+ICON_SRC="$ROOT_DIR/Sources/Antigrav/Resources/AppIconSource.png"
 rm -rf "$ICONSET_DIR"
 mkdir -p "$ICONSET_DIR"
-swift - "$ICONSET_DIR" <<'SWIFT'
+swift - "$ICON_SRC" "$ICONSET_DIR" <<'SWIFT'
 import AppKit
 import Foundation
 
-let outDir = CommandLine.arguments[1]
+let srcPath = CommandLine.arguments[1]
+let outDir = CommandLine.arguments[2]
+guard let srcImg = NSImage(contentsOfFile: srcPath) else {
+    fputs("Failed to load icon source: \(srcPath)\n", stderr)
+    exit(1)
+}
+
 let sizes: [(Int, String)] = [
     (16, "icon_16x16.png"),
     (32, "icon_16x16@2x.png"),
@@ -67,50 +74,24 @@ func renderIcon(px: Int) -> Data? {
         bitsPerPixel: 0
     )!
     NSGraphicsContext.saveGraphicsState()
-    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+    let ctx = NSGraphicsContext(bitmapImageRep: rep)!
+    ctx.imageInterpolation = .high
+    NSGraphicsContext.current = ctx
+
     let s = CGFloat(px)
-    let inset = s * 0.08
+    // Standard macOS squircle bounds so outer corners are cleanly transparent
+    let inset = s * 0.098
     let rect = NSRect(x: inset, y: inset, width: s - inset * 2, height: s - inset * 2)
     let radius = rect.width * 0.225
-    let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+    let clipPath = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+    clipPath.addClip()
 
-    let grad = NSGradient(colors: [
-        NSColor(calibratedRed: 0.14, green: 0.22, blue: 0.48, alpha: 1.0),
-        NSColor(calibratedRed: 0.10, green: 0.52, blue: 0.92, alpha: 1.0),
-        NSColor(calibratedRed: 0.35, green: 0.78, blue: 0.98, alpha: 1.0),
-    ])!
-    grad.draw(in: path, angle: -45)
-
-    let highlight = NSBezierPath(
-        roundedRect: NSRect(x: inset + s * 0.03, y: s * 0.52, width: rect.width - s * 0.06, height: rect.height * 0.42),
-        xRadius: radius * 0.85,
-        yRadius: radius * 0.85
+    srcImg.draw(
+        in: NSRect(x: 0, y: 0, width: s, height: s),
+        from: NSRect(origin: .zero, size: srcImg.size),
+        operation: .sourceOver,
+        fraction: 1.0
     )
-    NSColor.white.withAlphaComponent(0.16).setFill()
-    highlight.fill()
-
-    NSColor.white.withAlphaComponent(0.28).setStroke()
-    path.lineWidth = max(1.0, s * 0.015)
-    path.stroke()
-
-    if let sym = NSImage(systemSymbolName: "sparkles", accessibilityDescription: nil) {
-        let cfg = NSImage.SymbolConfiguration(pointSize: s * 0.42, weight: .medium)
-        if let styled = sym.withSymbolConfiguration(cfg) {
-            let tinted = NSImage(size: styled.size, flipped: false) { r in
-                styled.draw(in: r)
-                NSColor.white.set()
-                r.fill(using: .sourceAtop)
-                return true
-            }
-            let drawRect = NSRect(
-                x: (s - styled.size.width) / 2,
-                y: (s - styled.size.height) / 2,
-                width: styled.size.width,
-                height: styled.size.height
-            )
-            tinted.draw(in: drawRect)
-        }
-    }
 
     NSGraphicsContext.restoreGraphicsState()
     return rep.representation(using: .png, properties: [:])
