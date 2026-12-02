@@ -572,18 +572,27 @@ final class AppViewModel: ObservableObject {
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: agyPath)
             proc.arguments = ["conversations", "clean", "--yes", sid]
+            let outPipe = Pipe()
             let errPipe = Pipe()
+            proc.standardOutput = outPipe
             proc.standardError = errPipe
             do {
                 try proc.run()
                 proc.waitUntilExit()
                 let ok = proc.terminationStatus == 0
+                let outMsg = String(data: outPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
                 let errMsg = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                let combined = (errMsg.isEmpty ? outMsg : errMsg).trimmingCharacters(in: .whitespacesAndNewlines)
+                let notFound = combined.lowercased().contains("not found")
                 await MainActor.run { [weak self] in
                     guard let self else { return }
-                    if ok {
+                    if ok || notFound {
                         self.sessions.removeAll { $0.id == sid }
                         self.customTitles.removeValue(forKey: sid)
+                        self.cachedMessagesBySession.removeValue(forKey: sid)
+                        self.cachedPlansBySession.removeValue(forKey: sid)
+                        self.queuedMessagesBySession.removeValue(forKey: sid)
+                        self.runningSessionIds.remove(sid)
                         UserDefaults.standard.set(self.customTitles, forKey: "antigrav.customTitles")
                         if self.activeSessionId == sid {
                             self.createNewSession()
@@ -591,7 +600,7 @@ final class AppViewModel: ObservableObject {
                             self.refreshSessions()
                         }
                     } else {
-                        self.errorBanner = "删除会话失败：\(errMsg.trimmingCharacters(in: .whitespacesAndNewlines))"
+                        self.errorBanner = "删除会话失败：\(combined)"
                     }
                 }
             } catch {

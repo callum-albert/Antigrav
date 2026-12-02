@@ -5,6 +5,13 @@ final class SmartComposerNSTextView: NSTextView {
     var placeholderText: String = "" {
         didSet { needsDisplay = true }
     }
+    var isDarkAppearance: Bool = false {
+        didSet {
+            if oldValue != isDarkAppearance {
+                needsDisplay = true
+            }
+        }
+    }
     var onSubmit: (() -> Void)?
     var onPasteImage: (() -> Bool)?
     var onDropImageURLs: (([URL]) -> Bool)?
@@ -46,7 +53,9 @@ final class SmartComposerNSTextView: NSTextView {
             style.lineHeightMultiple = 1.32
             let attrs: [NSAttributedString.Key: Any] = [
                 .font: font ?? NSFont.systemFont(ofSize: 14.5),
-                .foregroundColor: NSColor.tertiaryLabelColor,
+                .foregroundColor: isDarkAppearance
+                    ? NSColor.white.withAlphaComponent(0.38)
+                    : NSColor.black.withAlphaComponent(0.34),
                 .paragraphStyle: style,
             ]
             (placeholderText as NSString).draw(in: rect, withAttributes: attrs)
@@ -122,6 +131,7 @@ final class SmartComposerNSTextView: NSTextView {
 }
 
 struct ComposerTextView: NSViewRepresentable {
+    @Environment(\.colorScheme) private var colorScheme
     @Binding var text: String
     var placeholder: String
     var fontSize: CGFloat = 14.5
@@ -134,33 +144,43 @@ struct ComposerTextView: NSViewRepresentable {
         Coordinator(self)
     }
 
-    private func makeTypingAttributes() -> [NSAttributedString.Key: Any] {
+    private func resolvedTextColor(isDark: Bool) -> NSColor {
+        isDark ? NSColor(white: 0.94, alpha: 1.0) : NSColor(white: 0.11, alpha: 1.0)
+    }
+
+    private func makeTypingAttributes(isDark: Bool) -> [NSAttributedString.Key: Any] {
         let style = NSMutableParagraphStyle()
         style.lineHeightMultiple = 1.32
         return [
             .font: NSFont.systemFont(ofSize: fontSize),
-            .foregroundColor: NSColor.labelColor,
+            .foregroundColor: resolvedTextColor(isDark: isDark),
             .paragraphStyle: style,
         ]
     }
 
     func makeNSView(context: Context) -> NSScrollView {
+        let isDark = (colorScheme == .dark)
+        let app = NSAppearance(named: isDark ? .darkAqua : .aqua)
+
         let scroll = NSScrollView()
+        scroll.appearance = app
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.drawsBackground = false
         scroll.borderType = .noBorder
 
         let tv = SmartComposerNSTextView()
+        tv.appearance = app
+        tv.isDarkAppearance = isDark
         tv.isRichText = false
         tv.isAutomaticQuoteSubstitutionEnabled = false
         tv.isAutomaticDashSubstitutionEnabled = false
         tv.allowsUndo = true
         tv.drawsBackground = false
         tv.font = NSFont.systemFont(ofSize: fontSize)
-        tv.typingAttributes = makeTypingAttributes()
+        tv.typingAttributes = makeTypingAttributes(isDark: isDark)
         tv.placeholderText = placeholder
-        tv.textColor = .labelColor
+        tv.textColor = resolvedTextColor(isDark: isDark)
         tv.insertionPointColor = .controlAccentColor
         tv.textContainerInset = NSSize(width: 2, height: 4)
         tv.isVerticallyResizable = true
@@ -181,6 +201,21 @@ struct ComposerTextView: NSViewRepresentable {
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         guard let tv = scrollView.documentView as? SmartComposerNSTextView else { return }
+        let isDark = (colorScheme == .dark)
+        let app = NSAppearance(named: isDark ? .darkAqua : .aqua)
+        if scrollView.appearance?.name != app?.name {
+            scrollView.appearance = app
+            tv.appearance = app
+        }
+        if tv.isDarkAppearance != isDark {
+            tv.isDarkAppearance = isDark
+            tv.textColor = resolvedTextColor(isDark: isDark)
+            tv.typingAttributes = makeTypingAttributes(isDark: isDark)
+            if !tv.string.isEmpty {
+                let len = (tv.string as NSString).length
+                tv.textStorage?.addAttribute(.foregroundColor, value: resolvedTextColor(isDark: isDark), range: NSRange(location: 0, length: len))
+            }
+        }
         tv.onSubmit = onSubmit
         tv.onPasteImage = onPasteImage
         tv.onDropImageURLs = onDropImageURLs
@@ -190,7 +225,7 @@ struct ComposerTextView: NSViewRepresentable {
         }
         if tv.font?.pointSize != fontSize {
             tv.font = NSFont.systemFont(ofSize: fontSize)
-            tv.typingAttributes = makeTypingAttributes()
+            tv.typingAttributes = makeTypingAttributes(isDark: isDark)
             tv.needsDisplay = true
         }
         if tv.string != text && !tv.hasMarkedText() {
