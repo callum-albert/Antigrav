@@ -242,6 +242,12 @@ enum SessionScope: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+enum SidebarTab: String, CaseIterable, Identifiable {
+    case chats = "对话"
+    case files = "文件"
+    var id: String { rawValue }
+}
+
 /// Calm, non-ticking relative timestamp formatted like native macOS Mail / Notes / Messages.
 func formatSessionTime(_ date: Date) -> String {
     let now = Date()

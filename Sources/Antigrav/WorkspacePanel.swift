@@ -9,7 +9,7 @@ final class DocumentStore: ObservableObject {
     @Published var url: URL?
     @Published var text = ""
     @Published var error: String?
-    @Published var mode = 0 // 0: 源码, 1: 预览, 2: 分栏
+    @Published var mode = 1 // 0: 源码, 1: 预览, 2: 分栏
     private var original: Data?
 
     var editable: Bool { original != nil }
@@ -85,6 +85,98 @@ final class DocumentStore: ObservableObject {
     }
 }
 
+// MARK: - Left Sidebar Workspace File Tree
+
+struct WorkspaceFileTreeView: View {
+    let rootURL: URL
+    let searchQuery: String
+    let indexedFiles: [WorkspaceFileCandidate]
+    let selectedURL: URL?
+    let onOpen: (URL) -> Void
+
+    var body: some View {
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !q.isEmpty {
+            let matches = indexedFiles.filter {
+                $0.name.lowercased().contains(q) || $0.relativePath.lowercased().contains(q)
+            }
+            if matches.isEmpty {
+                VStack(spacing: 8) {
+                    Spacer()
+                    Image(systemName: "doc.text.magnifyingglass")
+                        .font(.system(size: 22))
+                        .foregroundStyle(.tertiary)
+                    Text("未找到匹配文件")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        ForEach(matches.prefix(80)) { file in
+                            let fileURL = URL(fileURLWithPath: file.path)
+                            let isSelected = fileURL == selectedURL
+                            Button {
+                                onOpen(fileURL)
+                            } label: {
+                                HStack(spacing: 7) {
+                                    Image(systemName: fileIconName(for: fileURL))
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                                        .frame(width: 14)
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(file.name)
+                                            .font(.system(size: 13, weight: isSelected ? .medium : .regular))
+                                            .foregroundStyle(isSelected ? Color.primary : Color.primary.opacity(0.86))
+                                            .lineLimit(1)
+                                        Text(file.relativePath)
+                                            .font(.system(size: 10.5))
+                                            .foregroundStyle(.tertiary)
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                    }
+                                    Spacer(minLength: 0)
+                                }
+                                .padding(.vertical, 4)
+                                .padding(.horizontal, 8)
+                                .contentShape(Rectangle())
+                                .background(
+                                    isSelected ? Color.primary.opacity(0.08) : Color.clear,
+                                    in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 10)
+                }
+            }
+        } else {
+            List {
+                FolderContents(directory: rootURL, selectedURL: selectedURL, open: onOpen)
+            }
+            .listStyle(.sidebar)
+            .scrollContentBackground(.hidden)
+        }
+    }
+}
+
+private func fileIconName(for url: URL) -> String {
+    switch url.pathExtension.lowercased() {
+    case "md", "markdown": return "doc.richtext"
+    case "pdf": return "doc.text.fill"
+    case "ppt", "pptx", "key": return "play.rectangle"
+    case "doc", "docx", "pages": return "doc.text"
+    case "xls", "xlsx", "numbers", "csv": return "tablecells"
+    case "png", "jpg", "jpeg", "gif", "webp", "svg": return "photo"
+    case "swift", "py", "js", "ts", "tsx", "jsx", "rs", "go", "json": return "chevron.left.forwardslash.chevron.right"
+    default: return "doc"
+    }
+}
+
 private struct FolderContents: View {
     let directory: URL
     let selectedURL: URL?
@@ -126,7 +218,7 @@ private struct FolderContents: View {
                     open(file)
                 } label: {
                     HStack(spacing: 6) {
-                        Image(systemName: iconName(for: file))
+                        Image(systemName: fileIconName(for: file))
                             .font(.system(size: 11.5))
                             .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
                         Text(file.lastPathComponent)
@@ -146,20 +238,9 @@ private struct FolderContents: View {
             }
         }
     }
-
-    private func iconName(for url: URL) -> String {
-        switch url.pathExtension.lowercased() {
-        case "md", "markdown": return "doc.richtext"
-        case "pdf": return "doc.text.fill"
-        case "ppt", "pptx", "key": return "play.rectangle"
-        case "doc", "docx", "pages": return "doc.text"
-        case "xls", "xlsx", "numbers", "csv": return "tablecells"
-        case "png", "jpg", "jpeg", "gif", "webp", "svg": return "photo"
-        case "swift", "py", "js", "ts", "tsx", "jsx", "rs", "go", "json": return "chevron.left.forwardslash.chevron.right"
-        default: return "doc"
-        }
-    }
 }
+
+// MARK: - Right Sidebar Document Preview & Light Editor
 
 struct WorkspacePanel: View {
     @ObservedObject var vm: AppViewModel
@@ -169,50 +250,14 @@ struct WorkspacePanel: View {
         VStack(spacing: 0) {
             // Titlebar-aligned header
             HStack(spacing: 8) {
-                Image(systemName: "folder")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
-                Text("工作区文档")
-                    .font(.system(size: 13, weight: .semibold))
-                Spacer()
-                Button {
-                    withAnimation(.easeInOut(duration: 0.18)) {
-                        vm.documentPanelVisible = false
-                    }
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 24, height: 24)
-                }
-                .buttonStyle(.plain)
-                .help("关闭工作区面板")
-            }
-            .frame(height: 38)
-            .padding(.horizontal, 14)
-
-            Divider().opacity(0.45)
-
-            // File tree
-            List {
-                FolderContents(
-                    directory: URL(fileURLWithPath: vm.workspacePath),
-                    selectedURL: store.url,
-                    open: store.open
-                )
-            }
-            .listStyle(.sidebar)
-            .scrollContentBackground(.hidden)
-            .frame(maxHeight: store.url == nil ? .infinity : 185)
-
-            if let url = store.url {
-                Divider().opacity(0.45)
-
-                // File toolbar
-                HStack(spacing: 8) {
-                    Text(url.lastPathComponent)
+                if let url = store.url {
+                    Image(systemName: fileIconName(for: url))
                         .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                    Text(url.lastPathComponent)
+                        .font(.system(size: 13, weight: .semibold))
                         .lineLimit(1)
+                        .truncationMode(.middle)
                         .help(url.path)
                     if store.dirty {
                         Circle()
@@ -220,7 +265,17 @@ struct WorkspacePanel: View {
                             .frame(width: 6, height: 6)
                             .help("有未保存的修改")
                     }
-                    Spacer()
+                } else {
+                    Image(systemName: "doc.text.magnifyingglass")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                    Text("文档预览")
+                        .font(.system(size: 13, weight: .semibold))
+                }
+
+                Spacer()
+
+                if let url = store.url {
                     if store.editable {
                         Button("保存") {
                             store.save()
@@ -236,6 +291,7 @@ struct WorkspacePanel: View {
                         Image(systemName: "folder")
                             .font(.system(size: 12))
                             .foregroundStyle(.secondary)
+                            .frame(width: 22, height: 22)
                     }
                     .buttonStyle(.plain)
                     .help("在访达中显示")
@@ -245,13 +301,31 @@ struct WorkspacePanel: View {
                         Image(systemName: "arrow.up.right.square")
                             .font(.system(size: 12))
                             .foregroundStyle(.secondary)
+                            .frame(width: 22, height: 22)
                     }
                     .buttonStyle(.plain)
                     .help("用默认应用打开")
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
 
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        vm.documentPanelVisible = false
+                    }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 24, height: 24)
+                }
+                .buttonStyle(.plain)
+                .help("关闭文档预览")
+            }
+            .frame(height: 38)
+            .padding(.horizontal, 14)
+
+            Divider().opacity(0.45)
+
+            if let url = store.url {
                 if store.editable {
                     if ["md", "markdown"].contains(url.pathExtension.lowercased()) {
                         Picker("显示模式", selection: $store.mode) {
@@ -261,7 +335,7 @@ struct WorkspacePanel: View {
                         }
                         .pickerStyle(.segmented)
                         .padding(.horizontal, 12)
-                        .padding(.bottom, 6)
+                        .padding(.vertical, 8)
                     }
 
                     HSplitView {
@@ -283,6 +357,23 @@ struct WorkspacePanel: View {
                     QuickPane(url: url)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
+            } else {
+                VStack(spacing: 10) {
+                    Spacer()
+                    Image(systemName: "doc.richtext")
+                        .font(.system(size: 28))
+                        .foregroundStyle(.tertiary)
+                    Text("未选择文档")
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    Text("在左侧切换至「文件」列表，或点击对话中的文件路径即可在此预览或编辑。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.tertiary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 28)
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
 
             if let error = store.error {
@@ -407,7 +498,7 @@ private struct MarkdownPreviewPane: View {
                     }
                 }
             }
-            .padding(12)
+            .padding(14)
         }
     }
 

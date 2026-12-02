@@ -42,8 +42,12 @@ final class AppViewModel: ObservableObject {
     @Published var searchQuery: String = ""
     @Published var collapsedWorkspaces: Set<String> = []
     @Published var sidebarVisible: Bool = true
+    @Published var sidebarTab: SidebarTab = .chats
     @Published var sidebarWidth: CGFloat {
         didSet { UserDefaults.standard.set(Double(sidebarWidth), forKey: "antigrav.sidebarWidth") }
+    }
+    @Published var rightPanelWidth: CGFloat {
+        didSet { UserDefaults.standard.set(Double(rightPanelWidth), forKey: "antigrav.rightPanelWidth") }
     }
     @Published var showQuickSwitcher: Bool = false
 
@@ -157,6 +161,9 @@ final class AppViewModel: ObservableObject {
 
         let savedSidebarW = UserDefaults.standard.double(forKey: "antigrav.sidebarWidth")
         self.sidebarWidth = (200...440).contains(savedSidebarW) ? CGFloat(savedSidebarW) : 260
+
+        let savedRightW = UserDefaults.standard.double(forKey: "antigrav.rightPanelWidth")
+        self.rightPanelWidth = (280...760).contains(savedRightW) ? CGFloat(savedRightW) : 440
 
         if let savedTitles = UserDefaults.standard.dictionary(forKey: "antigrav.customTitles") as? [String: String] {
             self.customTitles = savedTitles

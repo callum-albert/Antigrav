@@ -66,14 +66,23 @@ struct ContentView: View {
     @ObservedObject var updater: UpdateManager
     @Environment(\.colorScheme) private var systemColorScheme
     @StateObject private var dividerState = SidebarDividerState()
+    @StateObject private var rightDividerState = SidebarDividerState()
     @StateObject private var peekState = SidebarPeekState()
 
     private let minSidebarWidth: CGFloat = 200
     private let maxSidebarWidth: CGFloat = 440
     private let defaultSidebarWidth: CGFloat = 260
 
+    private let minRightPanelWidth: CGFloat = 280
+    private let maxRightPanelWidth: CGFloat = 760
+    private let defaultRightPanelWidth: CGFloat = 440
+
     private var clampedSidebarWidth: CGFloat {
         min(max(vm.sidebarWidth, minSidebarWidth), maxSidebarWidth)
+    }
+
+    private var clampedRightPanelWidth: CGFloat {
+        min(max(vm.rightPanelWidth, minRightPanelWidth), maxRightPanelWidth)
     }
 
     private var effectiveTheme: ReadingTheme {
@@ -103,25 +112,21 @@ struct ContentView: View {
                     .ignoresSafeArea(.container, edges: .top)
 
                 if vm.documentPanelVisible && !vm.btwVisible {
-                    Rectangle()
-                        .fill(Color.primary.opacity(effectiveTheme == .dark ? 0.14 : 0.09))
-                        .frame(width: 1)
+                    rightResizeDivider
                         .ignoresSafeArea(.container, edges: .top)
 
                     WorkspacePanel(vm: vm, store: vm.documents)
-                        .frame(width: 390)
+                        .frame(width: clampedRightPanelWidth)
                         .clipped()
                         .ignoresSafeArea(.container, edges: .top)
                         .transition(.move(edge: .trailing).combined(with: .opacity))
                 }
                 if vm.btwVisible {
-                    Rectangle()
-                        .fill(Color.primary.opacity(effectiveTheme == .dark ? 0.14 : 0.09))
-                        .frame(width: 1)
+                    rightResizeDivider
                         .ignoresSafeArea(.container, edges: .top)
 
                     BtwDrawerView(vm: vm)
-                        .frame(width: 350)
+                        .frame(width: clampedRightPanelWidth)
                         .clipped()
                         .ignoresSafeArea(.container, edges: .top)
                         .transition(.move(edge: .trailing).combined(with: .opacity))
@@ -292,6 +297,45 @@ struct ContentView: View {
             .zIndex(2)
     }
 
+    private var rightResizeDivider: some View {
+        Rectangle()
+            .fill(
+                rightDividerState.dragStartWidth != nil
+                    ? Color.accentColor.opacity(0.65)
+                    : Color.primary.opacity(effectiveTheme == .dark ? 0.14 : 0.09)
+            )
+            .frame(width: rightDividerState.dragStartWidth != nil ? 2 : 1)
+            .overlay(
+                Color.clear
+                    .frame(width: 8)
+                    .contentShape(Rectangle())
+                    .background(ResizeCursorOverlay())
+                    .onHover { hovering in
+                        rightDividerState.isHovered = hovering
+                    }
+                    .gesture(
+                        DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                            .onChanged { value in
+                                if rightDividerState.dragStartWidth == nil {
+                                    rightDividerState.dragStartWidth = clampedRightPanelWidth
+                                }
+                                let proposed = (rightDividerState.dragStartWidth ?? clampedRightPanelWidth) - value.translation.width
+                                vm.rightPanelWidth = min(max(proposed, minRightPanelWidth), maxRightPanelWidth)
+                            }
+                            .onEnded { _ in
+                                rightDividerState.dragStartWidth = nil
+                            }
+                    )
+                    .onTapGesture(count: 2) {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            vm.rightPanelWidth = defaultRightPanelWidth
+                        }
+                    }
+                    .help("拖拽调整右侧面板宽度，双击重置")
+            )
+            .zIndex(2)
+    }
+
     private func sidebarView(isPeek: Bool) -> some View {
         VStack(spacing: 0) {
             // Native titlebar-aligned Liquid Glass toolbar cluster
@@ -331,7 +375,7 @@ struct ContentView: View {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
-                TextField("搜索对话…", text: $vm.searchQuery)
+                TextField(vm.sidebarTab == .chats ? "搜索对话…" : "搜索工作区文件…", text: $vm.searchQuery)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12.5))
                 if !vm.searchQuery.isEmpty {
@@ -350,10 +394,59 @@ struct ContentView: View {
             .liquidGlassCapsule()
             .padding(.horizontal, 12)
             .padding(.top, 4)
-            .padding(.bottom, 10)
+            .padding(.bottom, 8)
 
-            // Workspace-grouped sessions (fixed-position chevron & '+' with clean hover states)
-            if vm.groupedSessions.isEmpty {
+            // Clean macOS 27 segmented pill: 对话 | 文件
+            HStack(spacing: 2) {
+                ForEach(SidebarTab.allCases) { tab in
+                    let isSelected = vm.sidebarTab == tab
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.14)) {
+                            vm.sidebarTab = tab
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: tab == .chats ? "bubble.left.and.bubble.right" : "folder")
+                                .font(.system(size: 11))
+                            Text(tab.rawValue)
+                                .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
+                        }
+                        .foregroundStyle(isSelected ? Color.primary : Color.secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 4)
+                        .background(
+                            isSelected ? Color.primary.opacity(effectiveTheme == .dark ? 0.14 : 0.09) : Color.clear,
+                            in: Capsule()
+                        )
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(2)
+            .background(Color.primary.opacity(0.045), in: Capsule())
+            .padding(.horizontal, 12)
+            .padding(.bottom, 8)
+
+            if vm.sidebarTab == .files {
+                WorkspaceFileTreeView(
+                    rootURL: URL(fileURLWithPath: vm.workspacePath),
+                    searchQuery: vm.searchQuery,
+                    indexedFiles: vm.workspaceFiles,
+                    selectedURL: vm.documents.url,
+                    onOpen: { url in
+                        vm.documents.open(url)
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            vm.btwVisible = false
+                            vm.documentPanelVisible = true
+                        }
+                        if isPeek {
+                            peekState.dismissImmediately()
+                        }
+                    }
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if vm.groupedSessions.isEmpty {
                 VStack(spacing: 8) {
                     Spacer()
                     Image(systemName: "bubble.left.and.bubble.right")
