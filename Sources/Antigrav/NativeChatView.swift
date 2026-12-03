@@ -124,7 +124,27 @@ struct NativeChatView: View {
 
         ScrollViewReader { proxy in
             ZStack(alignment: .trailing) {
-                ScrollView {
+                if messages.isEmpty {
+                    VStack(spacing: 10) {
+                        Spacer()
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 32, weight: .medium))
+                            .foregroundStyle(pal.accent.opacity(0.85))
+                            .padding(.bottom, 2)
+                        Text("Antigrav")
+                            .font(.system(size: 28, weight: .semibold, design: .rounded))
+                            .tracking(-0.7)
+                            .foregroundStyle(pal.textPrimary)
+                        Text("原生 macOS · 高性能渲染 Markdown、LaTeX 公式、Mermaid 图表与代码 Diff")
+                            .font(.system(size: 13.5))
+                            .foregroundStyle(pal.textSecondary)
+                        Spacer()
+                        Spacer()
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.bottom, 80)
+                } else {
+                    ScrollView {
                     LazyVStack(alignment: .leading, spacing: 24) {
                         ForEach(messages) { msg in
                             let isLastMsg = (msg.id == messages.last?.id)
@@ -215,6 +235,7 @@ struct NativeChatView: View {
                         .padding(.bottom, 108)
                     }
                 }
+                } // else (!messages.isEmpty)
             }
         }
     }
