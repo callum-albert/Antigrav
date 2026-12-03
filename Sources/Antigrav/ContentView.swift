@@ -875,7 +875,7 @@ struct ContentView: View {
                     }
                     composerCard
                 }
-                .frame(minWidth: 0, maxWidth: 840)
+                .frame(minWidth: 0, maxWidth: 1160)
                 .padding(.horizontal, 20)
                 .padding(.bottom, 12)
             }

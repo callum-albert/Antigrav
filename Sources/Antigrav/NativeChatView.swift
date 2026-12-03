@@ -151,8 +151,9 @@ struct NativeChatView: View {
                             .onAppear { isNearBottomBox.value = true }
                             .onDisappear { isNearBottomBox.value = false }
                     }
-                    .frame(maxWidth: 820, alignment: .leading)
-                    .padding(.horizontal, 24)
+                    .frame(maxWidth: 1160, alignment: .leading)
+                    .padding(.leading, 28)
+                    .padding(.trailing, userTurns.count >= 2 ? 36 : 28)
                     .padding(.top, 16)
                     .padding(.bottom, 128)
                     .frame(maxWidth: .infinity)
