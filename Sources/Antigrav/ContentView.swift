@@ -782,7 +782,7 @@ struct ContentView: View {
             .padding(.trailing, 18)
 
             ZStack(alignment: .bottom) {
-                NativeChatView(
+                ChatWebView(
                     messages: vm.messages,
                     renderTick: vm.renderTick,
                     isGenerating: vm.isGenerating,

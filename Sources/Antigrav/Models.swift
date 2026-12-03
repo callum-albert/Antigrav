@@ -1,4 +1,10 @@
 import Foundation
+import SwiftUI
+
+final class ViewStateBox<Value>: ObservableObject {
+    @Published var value: Value
+    init(_ value: Value) { self.value = value }
+}
 
 struct SessionSummary: Identifiable, Hashable {
     let id: String
