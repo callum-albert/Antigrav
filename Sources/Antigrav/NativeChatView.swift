@@ -522,17 +522,75 @@ private struct ToolActivitySectionView: View {
     let palette: ChatThemePalette
     var onOpenFile: ((URL) -> Void)?
 
+    @StateObject private var expandedBox = ViewStateBox(false)
+
+    private var activeTool: ToolActivity? {
+        tools.last(where: {
+            let s = $0.status.lowercased()
+            return s != "completed" && s != "success" && s != "done" && s != "failed" && s != "error"
+        })
+    }
+
+    private var summaryColor: Color {
+        if activeTool != nil { return .orange }
+        if tools.contains(where: { let s = $0.status.lowercased(); return s == "failed" || s == "error" }) {
+            return .red
+        }
+        return .green
+    }
+
+    private var summaryTitle: String {
+        if let active = activeTool {
+            let name = active.title.isEmpty ? active.kind : active.title
+            return "正在执行：\(name)（\(tools.count) 步）"
+        }
+        return "执行步骤（\(tools.count) 步）"
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            ForEach(tools) { tool in
-                ToolActivityCardView(
-                    tool: tool,
-                    fontSize: fontSize,
-                    palette: palette,
-                    onOpenFile: onOpenFile
-                )
+            Button {
+                withAnimation(.easeInOut(duration: 0.16)) { expandedBox.value.toggle() }
+            } label: {
+                HStack(spacing: 7) {
+                    Circle()
+                        .fill(summaryColor)
+                        .frame(width: 7, height: 7)
+                    Text(summaryTitle)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(palette.textSecondary)
+                        .lineLimit(1)
+                    Spacer()
+                    Image(systemName: expandedBox.value ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(palette.textSecondary)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if expandedBox.value {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(tools) { tool in
+                        ToolActivityCardView(
+                            tool: tool,
+                            fontSize: fontSize,
+                            palette: palette,
+                            onOpenFile: onOpenFile
+                        )
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.bottom, 8)
             }
         }
+        .background(palette.quoteBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(palette.border, lineWidth: 1)
+        )
     }
 }
 
