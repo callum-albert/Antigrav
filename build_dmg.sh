@@ -26,7 +26,6 @@ mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 cp "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 chmod +x "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 
-cp "$ROOT_DIR/Sources/Antigrav/Resources/chat.html" "$APP_BUNDLE/Contents/Resources/chat.html"
 if [ -d "$RES_BUNDLE" ]; then
   cp -R "$RES_BUNDLE" "$APP_BUNDLE/Contents/Resources/"
 fi

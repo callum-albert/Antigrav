@@ -65,9 +65,11 @@ struct ContentView: View {
     @ObservedObject var vm: AppViewModel
     @ObservedObject var updater: UpdateManager
     @Environment(\.colorScheme) private var systemColorScheme
+    @Environment(\.openSettings) private var openSettings
     @StateObject private var dividerState = SidebarDividerState()
     @StateObject private var rightDividerState = SidebarDividerState()
     @StateObject private var peekState = SidebarPeekState()
+    @StateObject private var showSidebarSearchBox = ViewStateBox(false)
 
     private let minSidebarWidth: CGFloat = 200
     private let maxSidebarWidth: CGFloat = 440
@@ -338,7 +340,7 @@ struct ContentView: View {
 
     private func sidebarView(isPeek: Bool) -> some View {
         VStack(spacing: 0) {
-            // Native titlebar-aligned Liquid Glass toolbar cluster
+            // Top titlebar-aligned sidebar toggle
             HStack(spacing: 0) {
                 if isPeek {
                     Text("会话")
@@ -348,85 +350,187 @@ struct ContentView: View {
                 } else {
                     Spacer(minLength: 74)
                 }
-                HStack(spacing: 2) {
-                    SidebarToolbarIconButton(
-                        systemName: "folder.badge.plus",
-                        helpText: "打开工作区目录 (⌘O)"
-                    ) {
-                        vm.chooseWorkspace()
-                    }
-                    SidebarToolbarIconButton(
-                        systemName: isPeek ? "pin" : "sidebar.left",
-                        helpText: isPeek ? "固定显示侧边栏 (⌘S)" : "隐藏侧边栏 (⌘S)"
-                    ) {
-                        peekState.dismissImmediately()
-                        vm.toggleSidebar()
-                    }
+                SidebarToolbarIconButton(
+                    systemName: isPeek ? "pin" : "sidebar.left",
+                    helpText: isPeek ? "固定显示侧边栏 (⌘S)" : "隐藏侧边栏 (⌘S)"
+                ) {
+                    peekState.dismissImmediately()
+                    vm.toggleSidebar()
                 }
-                .padding(.horizontal, 3)
-                .padding(.vertical, 1)
-                .liquidGlassInteractiveCapsule()
             }
             .frame(height: 38)
             .padding(.horizontal, 12)
 
-            // Full-width Liquid Glass search capsule
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                TextField(vm.sidebarTab == .chats ? "搜索对话…" : "搜索工作区文件…", text: $vm.searchQuery)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 12.5))
-                if !vm.searchQuery.isEmpty {
-                    Button {
-                        vm.searchQuery = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
+            // Brand header: Icon + Antigrav + ACP pill
+            HStack(spacing: 8) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(.primary)
+                Text("Antigrav")
+                    .font(.system(size: 18, weight: .bold, design: .rounded))
+                    .foregroundStyle(.primary)
+                Text("ACP")
+                    .font(.system(size: 10, weight: .heavy, design: .rounded))
+                    .foregroundStyle(effectiveTheme == .dark ? Color.black : Color.white)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.primary, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                Spacer()
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 2)
+            .padding(.bottom, 12)
+
+            // Full-width "新会话" rounded button
+            Button {
+                vm.sidebarTab = .chats
+                vm.createNewSession()
+            } label: {
+                HStack(spacing: 7) {
+                    Image(systemName: "plus.circle")
+                        .font(.system(size: 13.5, weight: .medium))
+                    Text("新会话")
+                        .font(.system(size: 13.5, weight: .medium))
+                }
+                .foregroundStyle(.primary)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+                .background(
+                    Color.primary.opacity(effectiveTheme == .dark ? 0.09 : 0.055),
+                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(effectiveTheme == .dark ? 0.14 : 0.09), lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 14)
+            .padding(.bottom, 10)
+
+            // Clean navigation rows
+            VStack(spacing: 2) {
+                sidebarNavRow(
+                    icon: "folder",
+                    title: "工作区文件",
+                    isActive: vm.sidebarTab == .files
+                ) {
+                    withAnimation(.easeInOut(duration: 0.14)) {
+                        vm.sidebarTab = (vm.sidebarTab == .files) ? .chats : .files
                     }
-                    .buttonStyle(.plain)
+                }
+
+                sidebarNavRow(
+                    icon: "command",
+                    title: "快捷切换",
+                    isActive: false
+                ) {
+                    vm.showQuickSwitcher = true
+                }
+
+                sidebarNavRow(
+                    icon: "gearshape",
+                    title: "设置",
+                    isActive: false
+                ) {
+                    openSettings()
                 }
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .liquidGlassCapsule()
-            .padding(.horizontal, 12)
-            .padding(.top, 4)
-            .padding(.bottom, 8)
+            .padding(.bottom, 12)
 
-            // Clean macOS 27 segmented pill: 对话 | 文件
-            HStack(spacing: 2) {
-                ForEach(SidebarTab.allCases) { tab in
-                    let isSelected = vm.sidebarTab == tab
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.14)) {
-                            vm.sidebarTab = tab
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: tab == .chats ? "bubble.left.and.bubble.right" : "folder")
-                                .font(.system(size: 11))
-                            Text(tab.rawValue)
-                                .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
-                        }
-                        .foregroundStyle(isSelected ? Color.primary : Color.secondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 4)
-                        .background(
-                            isSelected ? Color.primary.opacity(effectiveTheme == .dark ? 0.14 : 0.09) : Color.clear,
-                            in: Capsule()
-                        )
-                        .contentShape(Capsule())
+            // Section header: 工作区 + [Search, Filter, Add Folder]
+            HStack(spacing: 6) {
+                Text(vm.sidebarTab == .files ? "文件目录" : "工作区")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button {
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        showSidebarSearchBox.value.toggle()
+                        if !showSidebarSearchBox.value { vm.searchQuery = "" }
                     }
-                    .buttonStyle(.plain)
+                } label: {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(showSidebarSearchBox.value ? Color.primary : Color.secondary)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .help("搜索")
+
+                Menu {
+                    Button {
+                        vm.refreshSessions()
+                    } label: {
+                        Label("刷新会话列表", systemImage: "arrow.clockwise")
+                    }
+                    Button {
+                        vm.collapsedWorkspaces.removeAll()
+                    } label: {
+                        Label("展开全部工作区", systemImage: "chevron.down.circle")
+                    }
+                    Button {
+                        vm.collapsedWorkspaces = Set(vm.groupedSessions.map(\.cwd))
+                    } label: {
+                        Label("折叠全部工作区", systemImage: "chevron.right.circle")
+                    }
+                } label: {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("会话选项")
+
+                Button {
+                    vm.chooseWorkspace()
+                } label: {
+                    Image(systemName: "folder.badge.plus")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("打开工作区目录 (⌘O)")
             }
-            .padding(2)
-            .liquidGlassCapsule()
-            .padding(.horizontal, 12)
-            .padding(.bottom, 8)
+            .padding(.horizontal, 16)
+            .padding(.bottom, 6)
+
+            if showSidebarSearchBox.value || !vm.searchQuery.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                    TextField(vm.sidebarTab == .chats ? "搜索对话…" : "搜索工作区文件…", text: $vm.searchQuery)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12))
+                    if !vm.searchQuery.isEmpty {
+                        Button {
+                            vm.searchQuery = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(
+                    Color.primary.opacity(effectiveTheme == .dark ? 0.08 : 0.05),
+                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                )
+                .padding(.horizontal, 14)
+                .padding(.bottom, 8)
+            }
 
             if vm.sidebarTab == .files {
                 WorkspaceFileTreeView(
@@ -519,18 +623,32 @@ struct ContentView: View {
                 }
             }
 
-            Divider().opacity(0.4)
+            Divider().opacity(0.35)
 
-            // Bottom Connection Footer
-            HStack(spacing: 7) {
+            // Bottom User & Connection Footer
+            HStack(spacing: 9) {
+                let userName = NSFullUserName().isEmpty ? "Antigrav" : NSFullUserName()
+                ZStack {
+                    Circle()
+                        .fill(Color.accentColor.opacity(0.22))
+                    Text(String(userName.prefix(1)).uppercased())
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(Color.accentColor)
+                }
+                .frame(width: 24, height: 24)
+
+                Text(userName)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.primary.opacity(0.9))
+                    .lineLimit(1)
+
                 Circle()
                     .fill(vm.isConnected ? Color.green : Color.orange)
-                    .frame(width: 7, height: 7)
-                Text(vm.statusText)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .frame(width: 6.5, height: 6.5)
+                    .help(vm.statusText)
+
                 Spacer()
+
                 if !vm.isConnected {
                     Button {
                         vm.connect()
@@ -545,42 +663,65 @@ struct ContentView: View {
                 }
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 9)
+            .padding(.vertical, 10)
         }
+    }
+
+    private func sidebarNavRow(icon: String, title: String, isActive: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 9) {
+                Image(systemName: icon)
+                    .font(.system(size: 13.5))
+                    .foregroundStyle(isActive ? Color.accentColor : Color.secondary)
+                    .frame(width: 18, alignment: .center)
+                Text(title)
+                    .font(.system(size: 13.5, weight: isActive ? .medium : .regular))
+                    .foregroundStyle(isActive ? Color.primary : Color.primary.opacity(0.86))
+                Spacer()
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6.5)
+            .background(
+                isActive ? Color.primary.opacity(effectiveTheme == .dark ? 0.11 : 0.075) : Color.clear,
+                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     private func sessionRow(_ item: SessionSummary) -> some View {
         let isActive = item.id == vm.activeSessionId
         let isRunning = vm.runningSessionIds.contains(item.id)
-        return HStack(spacing: 6) {
-            ZStack {
-                if isRunning {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .scaleEffect(0.72)
-                }
+        return HStack(spacing: 8) {
+            if isRunning {
+                ProgressView()
+                    .controlSize(.mini)
+                    .scaleEffect(0.72)
+                    .frame(width: 12, height: 12)
+            } else {
+                Spacer().frame(width: 12)
             }
-            .frame(width: 14, height: 14)
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(vm.displayTitle(for: item))
-                    .font(.system(size: 13, weight: isActive ? .medium : .regular))
-                    .foregroundStyle(isActive ? Color.primary : Color.primary.opacity(0.86))
+            Text(vm.displayTitle(for: item))
+                .font(.system(size: 13, weight: isActive ? .medium : .regular))
+                .foregroundStyle(isActive ? Color.primary : Color.primary.opacity(0.86))
+                .lineLimit(1)
+
+            Spacer(minLength: 6)
+
+            if let dt = item.updatedAt {
+                Text(formatSessionTime(dt))
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary.opacity(0.8))
                     .lineLimit(1)
-                if let dt = item.updatedAt {
-                    Text(formatSessionTime(dt))
-                        .font(.system(size: 11))
-                        .foregroundStyle(.tertiary)
-                }
             }
-            Spacer(minLength: 0)
         }
-        .padding(.vertical, 4)
-        .padding(.leading, 4)
-        .padding(.trailing, 7)
+        .padding(.vertical, 7)
+        .padding(.horizontal, 10)
         .background(
             isActive ? Color.primary.opacity(effectiveTheme == .dark ? 0.11 : 0.075) : Color.clear,
-            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
         )
     }
 
@@ -655,7 +796,7 @@ struct ContentView: View {
             .padding(.trailing, 18)
 
             ZStack(alignment: .bottom) {
-                ChatWebView(
+                NativeChatView(
                     messages: vm.messages,
                     renderTick: vm.renderTick,
                     isGenerating: vm.isGenerating,
