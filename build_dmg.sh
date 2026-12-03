@@ -17,7 +17,6 @@ swift build --package-path "$ROOT_DIR" -c release
 
 BIN_DIR="$(swift build --package-path "$ROOT_DIR" -c release --show-bin-path)"
 BIN_PATH="$BIN_DIR/$APP_NAME"
-RES_BUNDLE="$BIN_DIR/${APP_NAME}_${APP_NAME}.bundle"
 
 echo "📦 Assembling ${APP_BUNDLE}..."
 rm -rf "$APP_BUNDLE" "$DMG_STAGING" "$DMG_PATH"
@@ -26,9 +25,11 @@ mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 cp "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 chmod +x "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 
-if [ -d "$RES_BUNDLE" ]; then
-  cp -R "$RES_BUNDLE" "$APP_BUNDLE/Contents/Resources/"
-fi
+for b in "$BIN_DIR"/*.bundle; do
+  if [ -d "$b" ]; then
+    cp -R "$b" "$APP_BUNDLE/Contents/Resources/"
+  fi
+done
 
 # Generate native macOS squircle app icon (.icns) from AppIconSource.png
 ICONSET_DIR="$STAGE_DIR/AppIcon.iconset"
