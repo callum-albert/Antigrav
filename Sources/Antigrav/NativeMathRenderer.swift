@@ -16,15 +16,20 @@ final class NativeMathCache {
         let colorHex: UInt32
     }
 
-    private var cache: [CacheKey: NSImage] = [:]
+    struct RenderedMath {
+        let image: NSImage
+        let descent: CGFloat
+    }
+
+    private var cache: [CacheKey: RenderedMath] = [:]
     private let maxEntries = 500
 
-    func renderImage(
+    func render(
         latex: String,
         fontSize: CGFloat,
         isDisplay: Bool,
         color: NSColor
-    ) -> NSImage? {
+    ) -> RenderedMath? {
         let srgb = color.usingColorSpace(.sRGB) ?? color
         let r = UInt32(max(0, min(255, Int(srgb.redComponent * 255))))
         let g = UInt32(max(0, min(255, Int(srgb.greenComponent * 255))))
@@ -48,11 +53,24 @@ final class NativeMathCache {
             return nil
         }
 
+        // Estimate baseline descent from rendered image height vs font cap-height
+        let descent = max(2.0, (image.size.height - fontSize * 0.72) * 0.45)
+
+        let rendered = RenderedMath(image: image, descent: descent)
         if cache.count >= maxEntries {
             cache.removeAll(keepingCapacity: true)
         }
-        cache[key] = image
-        return image
+        cache[key] = rendered
+        return rendered
+    }
+
+    func renderImage(
+        latex: String,
+        fontSize: CGFloat,
+        isDisplay: Bool,
+        color: NSColor
+    ) -> NSImage? {
+        render(latex: latex, fontSize: fontSize, isDisplay: isDisplay, color: color)?.image
     }
 }
 

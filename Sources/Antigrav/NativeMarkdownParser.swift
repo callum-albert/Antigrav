@@ -430,8 +430,16 @@ private struct BlockConverter {
                 runs.append(.image(source: src, alt: img.plainText))
             }
 
+        case let html as InlineHTML:
+            let raw = html.rawHTML.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if raw == "<br>" || raw == "<br/>" || raw == "<br />" {
+                runs.append(.lineBreak)
+            } else if !raw.hasPrefix("<") || !raw.hasSuffix(">") {
+                runs.append(.text(html.rawHTML, style: style))
+            }
+
         case is SoftBreak:
-            runs.append(.text(" ", style: style))
+            runs.append(.lineBreak)
 
         case is LineBreak:
             runs.append(.lineBreak)
@@ -443,24 +451,29 @@ private struct BlockConverter {
 
     /// Splits `$...$` and `\(...\)` inline math from plain text segments.
     private func splitInlineMath(_ input: String, style: InlineStyle) -> [InlineRun] {
-        guard input.contains("$") || input.contains("\\(") else {
+        guard input.contains("$") || input.contains("\\(") || input.contains("&") else {
             return [.text(input, style: style)]
+        }
+
+        let decoded = decodeHTMLEntities(input)
+        guard decoded.contains("$") || decoded.contains("\\(") else {
+            return [.text(decoded, style: style)]
         }
 
         var runs: [InlineRun] = []
         var buffer = ""
-        var idx = input.startIndex
+        var idx = decoded.startIndex
 
-        while idx < input.endIndex {
+        while idx < decoded.endIndex {
             // Check \( ... \)
-            if input[idx...].hasPrefix("\\(") {
-                let afterOpen = input.index(idx, offsetBy: 2)
-                if let closeRange = input[afterOpen...].range(of: "\\)") {
+            if decoded[idx...].hasPrefix("\\(") {
+                let afterOpen = decoded.index(idx, offsetBy: 2)
+                if let closeRange = decoded[afterOpen...].range(of: "\\)") {
                     if !buffer.isEmpty {
                         runs.append(.text(buffer, style: style))
                         buffer = ""
                     }
-                    let latex = String(input[afterOpen..<closeRange.lowerBound]).trimmingCharacters(in: .whitespaces)
+                    let latex = String(decoded[afterOpen..<closeRange.lowerBound]).trimmingCharacters(in: .whitespaces)
                     if !latex.isEmpty {
                         runs.append(.math(latex))
                     }
@@ -470,25 +483,23 @@ private struct BlockConverter {
             }
 
             // Check $...$ (avoid $$ and escaped \$)
-            if input[idx] == "$" {
-                let prevIsBackslash = idx > input.startIndex && input[input.index(before: idx)] == "\\"
-                let nextIdx = input.index(after: idx)
-                let nextIsDollar = nextIdx < input.endIndex && input[nextIdx] == "$"
-                if !prevIsBackslash && !nextIsDollar && nextIdx < input.endIndex {
-                    // Find closing unescaped $ on the same text segment
+            if decoded[idx] == "$" {
+                let prevIsBackslash = idx > decoded.startIndex && decoded[decoded.index(before: idx)] == "\\"
+                let nextIdx = decoded.index(after: idx)
+                let nextIsDollar = nextIdx < decoded.endIndex && decoded[nextIdx] == "$"
+                if !prevIsBackslash && !nextIsDollar && nextIdx < decoded.endIndex {
                     var scan = nextIdx
                     var foundClose: String.Index?
-                    while scan < input.endIndex {
-                        if input[scan] == "$" && input[input.index(before: scan)] != "\\" {
+                    while scan < decoded.endIndex {
+                        if decoded[scan] == "$" && decoded[decoded.index(before: scan)] != "\\" {
                             foundClose = scan
                             break
                         }
-                        scan = input.index(after: scan)
+                        scan = decoded.index(after: scan)
                     }
                     if let closeIdx = foundClose {
-                        let candidate = String(input[nextIdx..<closeIdx])
+                        let candidate = String(decoded[nextIdx..<closeIdx])
                         let trimmed = candidate.trimmingCharacters(in: .whitespaces)
-                        // Heuristic: avoid treating "$10 and $20" as math if it starts with digit and has spaces/currency look
                         let looksLikeCurrency = candidate.first?.isNumber == true && candidate.contains(" ")
                         if !trimmed.isEmpty && !looksLikeCurrency {
                             if !buffer.isEmpty {
@@ -496,20 +507,32 @@ private struct BlockConverter {
                                 buffer = ""
                             }
                             runs.append(.math(trimmed))
-                            idx = input.index(after: closeIdx)
+                            idx = decoded.index(after: closeIdx)
                             continue
                         }
                     }
                 }
             }
 
-            buffer.append(input[idx])
-            idx = input.index(after: idx)
+            buffer.append(decoded[idx])
+            idx = decoded.index(after: idx)
         }
 
         if !buffer.isEmpty {
             runs.append(.text(buffer, style: style))
         }
         return runs
+    }
+
+    private func decodeHTMLEntities(_ s: String) -> String {
+        guard s.contains("&") else { return s }
+        return s
+            .replacingOccurrences(of: "&amp;", with: "&")
+            .replacingOccurrences(of: "&lt;", with: "<")
+            .replacingOccurrences(of: "&gt;", with: ">")
+            .replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&#39;", with: "'")
+            .replacingOccurrences(of: "&apos;", with: "'")
+            .replacingOccurrences(of: "&nbsp;", with: "\u{00A0}")
     }
 }

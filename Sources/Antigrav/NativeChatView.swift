@@ -125,7 +125,7 @@ struct NativeChatView: View {
         ScrollViewReader { proxy in
             ZStack(alignment: .trailing) {
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 20) {
+                    LazyVStack(alignment: .leading, spacing: 24) {
                         ForEach(messages) { msg in
                             let isLastMsg = (msg.id == messages.last?.id)
                             let isLiveTurn = isGenerating && isLastMsg && msg.role == "assistant"
@@ -332,7 +332,7 @@ private struct NativeMessageRow: View {
             }
 
             if !parsed.blocks.isEmpty {
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 13) {
                     ForEach(parsed.blocks) { block in
                         NativeBlockView(
                             block: block,
@@ -697,10 +697,10 @@ private struct NativeBlockView: View {
         switch block {
         case .heading(_, let level, let runs):
             let scale: CGFloat = switch level {
-            case 1: 1.48
-            case 2: 1.28
-            case 3: 1.14
-            case 4: 1.05
+            case 1: 1.44
+            case 2: 1.25
+            case 3: 1.12
+            case 4: 1.04
             default: 1.0
             }
             InlineRunsView(
@@ -711,7 +711,8 @@ private struct NativeBlockView: View {
                 onPreviewImage: onPreviewImage,
                 onOpenFile: onOpenFile
             )
-            .padding(.top, level <= 2 ? 6 : 2)
+            .padding(.top, level == 1 ? 12 : (level == 2 ? 10 : 6))
+            .padding(.bottom, level <= 2 ? 2 : 0)
 
         case .paragraph(_, let runs):
             InlineRunsView(
@@ -782,27 +783,27 @@ private struct NativeBlockView: View {
             .background(palette.quoteBg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
 
         case .list(_, let ordered, let startIndex, let items):
-            VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: 7) {
                 ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
                     HStack(alignment: .top, spacing: 8) {
                         if let checked = item.checkbox {
                             Image(systemName: checked ? "checkmark.square.fill" : "square")
                                 .font(.system(size: fontSize - 1))
                                 .foregroundStyle(checked ? palette.accent : palette.textSecondary)
-                                .padding(.top, 2)
+                                .padding(.top, 3)
                         } else if ordered {
                             Text("\(startIndex + idx).")
                                 .font(.system(size: fontSize, weight: .medium))
                                 .foregroundStyle(palette.textSecondary)
-                                .frame(minWidth: 20, alignment: .trailing)
+                                .frame(minWidth: 22, alignment: .trailing)
                         } else {
                             Text("•")
                                 .font(.system(size: fontSize, weight: .bold))
-                                .foregroundStyle(palette.textSecondary)
+                                .foregroundStyle(palette.textSecondary.opacity(0.85))
                                 .frame(width: 14, alignment: .center)
                         }
 
-                        VStack(alignment: .leading, spacing: 4) {
+                        VStack(alignment: .leading, spacing: 6) {
                             ForEach(item.blocks) { child in
                                 NativeBlockView(
                                     block: child,
@@ -848,7 +849,8 @@ private struct InlineRunsView: View {
 
         if !hasImages {
             buildRichText()
-                .lineSpacing(4)
+                .lineSpacing(isHeading ? fontSize * 0.25 : fontSize * 0.44)
+                .tracking(isHeading ? -0.15 : 0.15)
                 .textSelection(.enabled)
                 .environment(\.openURL, OpenURLAction { url in
                     if url.isFileURL, let onOpenFile, FileManager.default.fileExists(atPath: url.path) {
@@ -858,9 +860,10 @@ private struct InlineRunsView: View {
                     return .systemAction
                 })
         } else {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 8) {
                 buildRichText()
-                    .lineSpacing(4)
+                    .lineSpacing(isHeading ? fontSize * 0.25 : fontSize * 0.44)
+                    .tracking(isHeading ? -0.15 : 0.15)
                     .textSelection(.enabled)
                 ForEach(Array(runs.enumerated()), id: \.offset) { _, run in
                     if case .image(let src, _) = run {
@@ -876,9 +879,10 @@ private struct InlineRunsView: View {
         for run in runs {
             switch run {
             case .text(let str, let style):
-                var attr = AttributedString(str)
+                let displayStr = style.isCode ? "\u{200A}\(str)\u{200A}" : str
+                var attr = AttributedString(displayStr)
                 if style.isCode {
-                    attr.font = .system(size: max(11.5, fontSize - 1.5), design: .monospaced)
+                    attr.font = .system(size: max(11.5, fontSize * 0.87), design: .monospaced)
                     attr.backgroundColor = palette.codeBg
                 } else {
                     let weight: Font.Weight = (isHeading || style.isBold) ? .semibold : .regular
@@ -899,17 +903,18 @@ private struct InlineRunsView: View {
                 result = result + Text(attr)
 
             case .math(let latex):
-                if let img = NativeMathCache.shared.renderImage(
+                if let rendered = NativeMathCache.shared.render(
                     latex: latex,
-                    fontSize: fontSize,
+                    fontSize: fontSize * 0.96,
                     isDisplay: false,
                     color: palette.textNSColor
                 ) {
-                    result = result + Text(Image(nsImage: img)).baselineOffset(-3)
+                    result = result + Text(Image(nsImage: rendered.image)).baselineOffset(-rendered.descent)
                 } else {
-                    var attr = AttributedString("$\(latex)$")
-                    attr.font = .system(size: max(11.5, fontSize - 1), design: .monospaced)
+                    var attr = AttributedString("\u{200A}\(latex)\u{200A}")
+                    attr.font = .system(size: max(11.5, fontSize * 0.88), design: .monospaced)
                     attr.foregroundColor = palette.textPrimary
+                    attr.backgroundColor = palette.codeBg
                     result = result + Text(attr)
                 }
 
@@ -975,9 +980,10 @@ private struct NativeCodeBlockView: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 Text(highlighted)
-                    .lineSpacing(3)
+                    .lineSpacing(4.5)
+                    .tracking(0.1)
                     .textSelection(.enabled)
-                    .padding(12)
+                    .padding(14)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
