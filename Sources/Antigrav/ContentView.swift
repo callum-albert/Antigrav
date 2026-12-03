@@ -70,6 +70,7 @@ struct ContentView: View {
     @StateObject private var rightDividerState = SidebarDividerState()
     @StateObject private var peekState = SidebarPeekState()
     @StateObject private var showSidebarSearchBox = ViewStateBox(false)
+    @StateObject private var showSkillsSheetBox = ViewStateBox(false)
 
     private let minSidebarWidth: CGFloat = 200
     private let maxSidebarWidth: CGFloat = 440
@@ -408,36 +409,21 @@ struct ContentView: View {
             .padding(.horizontal, 14)
             .padding(.bottom, 10)
 
-            // Clean navigation rows
+            // Clean navigation row: 技能与扩展
             VStack(spacing: 2) {
                 sidebarNavRow(
-                    icon: "folder",
-                    title: "工作区文件",
-                    isActive: vm.sidebarTab == .files
+                    icon: "puzzlepiece.extension",
+                    title: "技能与扩展",
+                    isActive: showSkillsSheetBox.value
                 ) {
-                    withAnimation(.easeInOut(duration: 0.14)) {
-                        vm.sidebarTab = (vm.sidebarTab == .files) ? .chats : .files
-                    }
-                }
-
-                sidebarNavRow(
-                    icon: "command",
-                    title: "快捷切换",
-                    isActive: false
-                ) {
-                    vm.showQuickSwitcher = true
-                }
-
-                sidebarNavRow(
-                    icon: "gearshape",
-                    title: "设置",
-                    isActive: false
-                ) {
-                    openSettings()
+                    showSkillsSheetBox.value = true
                 }
             }
             .padding(.horizontal, 10)
             .padding(.bottom, 12)
+            .sheet(isPresented: $showSkillsSheetBox.value) {
+                SkillsAndExtensionsView(workspacePath: vm.workspacePath)
+            }
 
             // Section header: 工作区 + [Search, Filter, Add Folder]
             HStack(spacing: 6) {
