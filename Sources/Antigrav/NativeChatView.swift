@@ -908,8 +908,8 @@ private struct InlineRunsView: View {
 
         if !hasImages {
             buildRichText()
-                .lineSpacing(isHeading ? fontSize * 0.25 : fontSize * 0.44)
-                .tracking(isHeading ? -0.15 : 0.15)
+                .lineSpacing(isHeading ? fontSize * 0.28 : fontSize * 0.52)
+                .tracking(isHeading ? -0.025 * fontSize : 0)
                 .textSelection(.enabled)
                 .environment(\.openURL, OpenURLAction { url in
                     if url.isFileURL, let onOpenFile, FileManager.default.fileExists(atPath: url.path) {
@@ -921,8 +921,8 @@ private struct InlineRunsView: View {
         } else {
             VStack(alignment: .leading, spacing: 8) {
                 buildRichText()
-                    .lineSpacing(isHeading ? fontSize * 0.25 : fontSize * 0.44)
-                    .tracking(isHeading ? -0.15 : 0.15)
+                    .lineSpacing(isHeading ? fontSize * 0.28 : fontSize * 0.52)
+                    .tracking(isHeading ? -0.025 * fontSize : 0)
                     .textSelection(.enabled)
                 ForEach(Array(runs.enumerated()), id: \.offset) { _, run in
                     if case .image(let src, _) = run {
@@ -941,11 +941,14 @@ private struct InlineRunsView: View {
                 let displayStr = style.isCode ? "\u{200A}\(str)\u{200A}" : str
                 var attr = AttributedString(displayStr)
                 if style.isCode {
-                    attr.font = .system(size: max(11.5, fontSize * 0.87), design: .monospaced)
+                    let monoSize = max(11.5, fontSize * 0.87)
+                    attr.font = Font(NSFont(name: "SFMono-Regular", size: monoSize) ?? NSFont.monospacedSystemFont(ofSize: monoSize, weight: .regular))
                     attr.backgroundColor = palette.codeBg
                 } else {
-                    let weight: Font.Weight = (isHeading || style.isBold) ? .semibold : .regular
-                    var font = Font.system(size: fontSize, weight: weight)
+                    let weight: NSFont.Weight = (isHeading || style.isBold) ? .semibold : .regular
+                    let fontName = (isHeading || style.isBold) ? "SFProText-Semibold" : "SFProText-Regular"
+                    let baseNS = NSFont(name: fontName, size: fontSize) ?? NSFont.systemFont(ofSize: fontSize, weight: weight)
+                    var font = Font(baseNS)
                     if style.isItalic { font = font.italic() }
                     attr.font = font
                 }

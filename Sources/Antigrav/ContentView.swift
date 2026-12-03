@@ -467,12 +467,12 @@ struct ContentView: View {
                         Label("刷新会话列表", systemImage: "arrow.clockwise")
                     }
                     Button {
-                        vm.collapsedWorkspaces.removeAll()
+                        vm.expandedWorkspaces = Set(vm.groupedSessions.map(\.cwd))
                     } label: {
                         Label("展开全部工作区", systemImage: "chevron.down.circle")
                     }
                     Button {
-                        vm.collapsedWorkspaces = Set(vm.groupedSessions.map(\.cwd))
+                        vm.expandedWorkspaces.removeAll()
                     } label: {
                         Label("折叠全部工作区", systemImage: "chevron.right.circle")
                     }
@@ -567,7 +567,7 @@ struct ContentView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 6) {
                         ForEach(vm.groupedSessions) { group in
-                            let isCollapsed = vm.collapsedWorkspaces.contains(group.cwd)
+                            let isCollapsed = !vm.expandedWorkspaces.contains(group.cwd)
                             VStack(alignment: .leading, spacing: 2) {
                                 WorkspaceGroupHeader(
                                     folderName: group.folderName,

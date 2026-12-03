@@ -40,7 +40,7 @@ final class AppViewModel: ObservableObject {
 
     @Published var sessions: [SessionSummary] = []
     @Published var searchQuery: String = ""
-    @Published var collapsedWorkspaces: Set<String> = []
+    @Published var expandedWorkspaces: Set<String> = []
     @Published var sidebarVisible: Bool = true
     @Published var sidebarTab: SidebarTab = .chats
     @Published var sidebarWidth: CGFloat {
@@ -739,10 +739,10 @@ final class AppViewModel: ObservableObject {
 
     func toggleWorkspaceGroup(_ cwd: String) {
         withAnimation(.easeInOut(duration: 0.16)) {
-            if collapsedWorkspaces.contains(cwd) {
-                collapsedWorkspaces.remove(cwd)
+            if expandedWorkspaces.contains(cwd) {
+                expandedWorkspaces.remove(cwd)
             } else {
-                collapsedWorkspaces.insert(cwd)
+                expandedWorkspaces.insert(cwd)
             }
         }
     }

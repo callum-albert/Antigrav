@@ -451,11 +451,7 @@ private struct BlockConverter {
 
     /// Splits `$...$` and `\(...\)` inline math from plain text segments.
     private func splitInlineMath(_ input: String, style: InlineStyle) -> [InlineRun] {
-        guard input.contains("$") || input.contains("\\(") || input.contains("&") else {
-            return [.text(input, style: style)]
-        }
-
-        let decoded = decodeHTMLEntities(input)
+        let decoded = insertCJKLatinSpacing(decodeHTMLEntities(input))
         guard decoded.contains("$") || decoded.contains("\\(") else {
             return [.text(decoded, style: style)]
         }
@@ -522,6 +518,37 @@ private struct BlockConverter {
             runs.append(.text(buffer, style: style))
         }
         return runs
+    }
+
+    private func insertCJKLatinSpacing(_ s: String) -> String {
+        guard s.count >= 2 else { return s }
+        var out = ""
+        out.reserveCapacity(s.count + 8)
+        var prevScalar: Unicode.Scalar?
+        for scalar in s.unicodeScalars {
+            if let prev = prevScalar {
+                let prevCJK = isCJKScalar(prev)
+                let currCJK = isCJKScalar(scalar)
+                let prevASCII = isASCIIAlphaNum(prev)
+                let currASCII = isASCIIAlphaNum(scalar)
+                if (prevCJK && currASCII) || (prevASCII && currCJK) {
+                    out.append("\u{2006}")
+                }
+            }
+            out.unicodeScalars.append(scalar)
+            prevScalar = scalar
+        }
+        return out
+    }
+
+    private func isCJKScalar(_ sc: Unicode.Scalar) -> Bool {
+        let v = sc.value
+        return (0x4E00...0x9FFF).contains(v) || (0x3400...0x4DBF).contains(v)
+    }
+
+    private func isASCIIAlphaNum(_ sc: Unicode.Scalar) -> Bool {
+        let v = sc.value
+        return (0x30...0x39).contains(v) || (0x41...0x5A).contains(v) || (0x61...0x7A).contains(v)
     }
 
     private func decodeHTMLEntities(_ s: String) -> String {
