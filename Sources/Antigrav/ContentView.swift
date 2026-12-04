@@ -198,21 +198,21 @@ struct ContentView: View {
         } message: {
             Text("仅修改本客户端显示标题，不改动 agy CLI 数据。")
         }
-        .confirmationDialog(
+        .alert(
             "确定要永久删除这个会话吗？",
             isPresented: Binding(
                 get: { vm.deletingSession != nil },
                 set: { if !$0 { vm.deletingSession = nil } }
             ),
-            titleVisibility: .visible
-        ) {
-            if let target = vm.deletingSession {
-                Button("删除「\(vm.displayTitle(for: target))」", role: .destructive) {
-                    vm.deleteSession(target)
-                }
+            presenting: vm.deletingSession
+        ) { target in
+            Button("删除「\(vm.displayTitle(for: target))」", role: .destructive) {
+                vm.deleteSession(target)
             }
-            Button("取消", role: .cancel) { vm.deletingSession = nil }
-        } message: {
+            Button("取消", role: .cancel) {
+                vm.deletingSession = nil
+            }
+        } message: { _ in
             Text("将通过官方 agy conversations clean 命令从本机删除该会话记录。")
         }
         .overlay {
@@ -860,10 +860,11 @@ struct ContentView: View {
                         permissionCard(perm)
                     }
                     composerCard
+                    composerTelemetryFooter
                 }
                 .frame(minWidth: 0, maxWidth: 1160)
                 .padding(.horizontal, 20)
-                .padding(.bottom, 12)
+                .padding(.bottom, 8)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1197,6 +1198,67 @@ struct ContentView: View {
         .shadow(color: .black.opacity(0.10), radius: 12, y: 4)
     }
 
+    private var composerTelemetryFooter: some View {
+        let tokPerSecText: String = {
+            if let tps = vm.lastTurnTokPerSec {
+                return "\(Int(tps.rounded())) tok/s"
+            }
+            return "— tok/s"
+        }()
+
+        let cacheHitText: String = {
+            if vm.sessionInputTokens > 0 {
+                let pct = Int((Double(vm.sessionCachedTokens) * 100.0 / Double(vm.sessionInputTokens)).rounded())
+                return "缓存命中 \(min(100, max(0, pct)))%"
+            }
+            return "缓存命中 —"
+        }()
+
+        let contextPctText: String = {
+            if vm.contextSize > 0 {
+                let pct = Int((Double(vm.contextUsed) * 100.0 / Double(vm.contextSize)).rounded())
+                return "\(min(100, max(0, pct)))%"
+            }
+            if let label = vm.contextUsageLabel {
+                return label
+            }
+            return "0%"
+        }()
+
+        return Button {
+            vm.showUsagePopover.toggle()
+        } label: {
+            HStack(spacing: 18) {
+                HStack(spacing: 5) {
+                    Image(systemName: "speedometer")
+                        .font(.system(size: 11))
+                    Text(tokPerSecText)
+                }
+
+                HStack(spacing: 5) {
+                    Image(systemName: "cylinder.split.1x2")
+                        .font(.system(size: 11))
+                    Text(cacheHitText)
+                }
+
+                HStack(spacing: 5) {
+                    Image(systemName: "circle.dashed")
+                        .font(.system(size: 11))
+                    Text(contextPctText)
+                }
+            }
+            .font(.system(size: 11.5))
+            .foregroundStyle(.secondary.opacity(0.85))
+            .padding(.top, 2)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .popover(isPresented: $vm.showUsagePopover, arrowEdge: .top) {
+            usagePopoverView
+        }
+        .help("点击查看账号方案、上下文窗口与本会话 Token 用量")
+    }
+
     private var composerCard: some View {
         VStack(spacing: 5) {
             // Attached images + files strip
@@ -1264,7 +1326,7 @@ struct ContentView: View {
             let composerFontSize = CGFloat(min(max(vm.fontSize, 13), 18))
             ComposerTextView(
                 text: $vm.draftText,
-                placeholder: "输入问题（Enter 发送 · / 命令 · @ 引用文件 · ⌘K 快速切换 · ⌘V 粘贴截图）…",
+                placeholder: "发消息或创建任务，/ 调用指令，@ 文件或对话",
                 fontSize: composerFontSize,
                 onSubmit: { vm.sendMessage() },
                 onPasteImage: { vm.pasteImageFromClipboard() },
@@ -1278,17 +1340,50 @@ struct ContentView: View {
                 Button {
                     vm.pickFilesFromPanel()
                 } label: {
-                    Image(systemName: "paperclip")
-                        .font(.system(size: 12.5, weight: .medium))
+                    Image(systemName: "plus")
+                        .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(.primary.opacity(0.82))
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 4.5)
-                        .liquidGlassInteractiveCapsule()
+                        .frame(width: 26, height: 26)
+                        .background(Color.primary.opacity(0.06), in: Circle())
                 }
                 .buttonStyle(.plain)
                 .help("添加文件或图片（支持拖拽与 ⌘V 粘贴截图）")
 
-                // Model selector
+                // Mode selector
+                if !vm.modes.isEmpty {
+                    let modeLabel = vm.modes.first(where: { $0.id == vm.currentMode })?.name ?? vm.currentMode
+                    Menu {
+                        ForEach(vm.modes) { m in
+                            Button {
+                                vm.selectMode(m.id)
+                            } label: {
+                                if m.id == vm.currentMode {
+                                    Label(m.name, systemImage: "checkmark")
+                                } else {
+                                    Text(m.name)
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "bolt.shield")
+                                .font(.system(size: 11.5))
+                            Text(modeLabel.isEmpty ? "标准模式" : modeLabel)
+                                .font(.system(size: 12, weight: .medium))
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 9.5, weight: .semibold))
+                        }
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                }
+
+                Spacer()
+
+                // Model selector (compact inline label)
                 if let modelOpt = vm.modelOption, !modelOpt.options.isEmpty {
                     Menu {
                         ForEach(modelOpt.options) { choice in
@@ -1303,7 +1398,16 @@ struct ContentView: View {
                             }
                         }
                     } label: {
-                        controlPill(icon: "sparkles", text: modelOpt.currentLabel)
+                        HStack(spacing: 4) {
+                            Text(modelOpt.currentLabel)
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(.primary.opacity(0.85))
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 4)
                     }
                     .menuStyle(.borderlessButton)
                     .fixedSize()
@@ -1324,55 +1428,19 @@ struct ContentView: View {
                             }
                         }
                     } label: {
-                        controlPill(icon: "brain", text: effortOpt.currentLabel)
-                    }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
-                }
-
-                // Mode selector
-                if !vm.modes.isEmpty {
-                    let modeLabel = vm.modes.first(where: { $0.id == vm.currentMode })?.name ?? vm.currentMode
-                    Menu {
-                        ForEach(vm.modes) { m in
-                            Button {
-                                vm.selectMode(m.id)
-                            } label: {
-                                if m.id == vm.currentMode {
-                                    Label(m.name, systemImage: "checkmark")
-                                } else {
-                                    Text(m.name)
-                                }
-                            }
+                        HStack(spacing: 3) {
+                            Text(effortOpt.currentLabel)
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(.secondary)
                         }
-                    } label: {
-                        controlPill(icon: "bolt.shield", text: modeLabel.isEmpty ? "Mode" : modeLabel)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 4)
                     }
                     .menuStyle(.borderlessButton)
                     .fixedSize()
-                }
-
-                // Usage button right next to Mode/Permission pill
-                Button {
-                    vm.showUsagePopover.toggle()
-                } label: {
-                    controlPill(icon: "chart.bar.fill", text: "Usage")
-                }
-                .buttonStyle(.plain)
-                .popover(isPresented: $vm.showUsagePopover, arrowEdge: .top) {
-                    usagePopoverView
-                }
-                .help("查看账号方案、上下文窗口与本会话 Token 用量")
-
-                Spacer()
-
-                if let usage = vm.contextUsageLabel {
-                    Text(usage)
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(Color.primary.opacity(0.05), in: Capsule())
                 }
 
                 let canSend = vm.isConnected

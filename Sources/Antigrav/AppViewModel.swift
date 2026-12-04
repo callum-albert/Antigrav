@@ -85,6 +85,7 @@ final class AppViewModel: ObservableObject {
     @Published var sessionOutputTokens: Int = 0
     @Published var sessionThoughtTokens: Int = 0
     @Published var sessionTotalTokens: Int = 0
+    @Published var lastTurnTokPerSec: Double? = nil
     @Published var showUsagePopover: Bool = false
 
     @Published var availableCommands: [SlashCommandInfo] = []
@@ -562,6 +563,7 @@ final class AppViewModel: ObservableObject {
             return
         }
         let sid = item.id
+        let cwd = workspacePath
         if activeSessionId == sid {
             client.closeSession(sessionId: sid)
         }
@@ -569,6 +571,10 @@ final class AppViewModel: ObservableObject {
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: agyPath)
             proc.arguments = ["conversations", "clean", "--yes", sid]
+            proc.environment = ACPClient.agyEnvironment()
+            if FileManager.default.fileExists(atPath: cwd) {
+                proc.currentDirectoryURL = URL(fileURLWithPath: cwd)
+            }
             let outPipe = Pipe()
             let errPipe = Pipe()
             proc.standardOutput = outPipe
@@ -952,6 +958,7 @@ final class AppViewModel: ObservableObject {
         sessionOutputTokens = 0
         sessionThoughtTokens = 0
         sessionTotalTokens = 0
+        lastTurnTokPerSec = nil
     }
 
     func sendMessage() {
@@ -1226,6 +1233,9 @@ final class AppViewModel: ObservableObject {
             sessionTotalTokens += usage.totalTokens
         }
         let elapsed = stopLiveTurnTimer(for: targetSid)
+        if targetSid == activeSessionId, let usage, let elapsed, elapsed > 0.05, usage.outputTokens > 0 {
+            lastTurnTokPerSec = Double(usage.outputTokens) / elapsed
+        }
         mutateMessages(for: targetSid, bumpRender: true) { list in
             if let last = list.last,
                last.role == "assistant",

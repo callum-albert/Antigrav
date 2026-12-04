@@ -85,6 +85,14 @@ final class ACPClient {
         return nil
     }
 
+    static func agyEnvironment() -> [String: String] {
+        var env = ProcessInfo.processInfo.environment
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let extraPath = "\(home)/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+        env["PATH"] = extraPath + ":" + (env["PATH"] ?? "")
+        return env
+    }
+
     func start(cwd: String) {
         stop()
 
@@ -99,12 +107,7 @@ final class ACPClient {
         if FileManager.default.fileExists(atPath: cwd) {
             proc.currentDirectoryURL = URL(fileURLWithPath: cwd)
         }
-
-        var env = ProcessInfo.processInfo.environment
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let extraPath = "\(home)/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
-        env["PATH"] = extraPath + ":" + (env["PATH"] ?? "")
-        proc.environment = env
+        proc.environment = Self.agyEnvironment()
 
         let stdinPipe = Pipe()
         let stdoutPipe = Pipe()
